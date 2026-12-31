@@ -1,0 +1,41 @@
+name: Make video
+on:
+  workflow_dispatch:
+    inputs:
+      title:
+        description: "Video title / topic"
+        required: true
+      minutes:
+        description: "Approx length in minutes (1-15)"
+        default: "8"
+permissions:
+  contents: write
+concurrency: make-video
+jobs:
+  video:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core
+      - run: pip install -r requirements.txt
+      - run: python generate.py
+        env:
+          TITLE: ${{ inputs.title }}
+          MINUTES: ${{ inputs.minutes }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video
+          path: output/
+      - name: Remember this run
+        run: |
+          git config user.name "video-bot"
+          git config user.email "actions@users.noreply.github.com"
+          git add history.json
+          git commit -m "history: new video"
+          git pull --rebase
+          git push
