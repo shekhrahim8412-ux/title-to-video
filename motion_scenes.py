@@ -759,6 +759,54 @@ def make_scene_renderer(template, scene):
 
         return render
 
+    if tpl == "infographic_card":
+        bg = make_ocean_bg(deep_dark=True)
+        label = callout or str(scene.get("on_screen_text") or "KEY FACT")
+        sub = sub_label or str(scene.get("chapter_label") or "")
+
+        def render_card(t, dur):
+            frame = draw_volumetric_rays(bg.copy().convert("RGBA"), t, intensity=0.65)
+            frame = draw_particles(frame, particles, t)
+            d = ImageDraw.Draw(frame, "RGBA")
+            # Subtle blueprint geometric rings
+            cx, cy = W // 2, H // 2
+            for k in range(3):
+                rr = int(165 + k * 78 + (t * 14) % 78)
+                al = max(12, 72 - k * 20)
+                d.ellipse((cx - rr, cy - rr, cx + rr, cy + rr), outline=(56, 232, 255, al), width=2)
+            a = ease_out(t / 0.85)
+            if items:
+                card = (140, 170, W - 140, 520)
+                d.rounded_rectangle(card, radius=18, fill=(4, 18, 28, 210), outline=(56, 232, 255, int(155 * a)), width=2)
+                d.text((cx, 224), label.upper()[:34], font=get_font(34), fill=(248, 252, 255, int(255 * a)), anchor="ms")
+                if sub:
+                    d.text((cx, 254), sub.upper()[:46], font=get_font(16, bold=False), fill=(132, 228, 242, int(225 * a)), anchor="ms")
+                count = min(4, len(items))
+                row_h = min(56, 210 // max(1, count))
+                sy = 290
+                for k, it in enumerate(items[:count]):
+                    ga = ease_out((t - 0.28 - k * 0.22) / 0.55)
+                    if ga <= 0:
+                        continue
+                    yy = sy + k * row_h
+                    lbl = str(it.get("label", ""))[:32]
+                    note = str(it.get("note", ""))[:34]
+                    d.rounded_rectangle((190, yy, W - 190, yy + row_h - 10), radius=10, fill=(8, 30, 44, int(215 * ga)), outline=(56, 232, 255, int(110 * ga)), width=1)
+                    d.text((216, yy + (row_h - 10) // 2), lbl, font=get_font(20), fill=(242, 250, 255, int(255 * ga)), anchor="lm")
+                    if note:
+                        d.text((W - 216, yy + (row_h - 10) // 2), note, font=get_font(17, bold=False), fill=(132, 228, 242, int(235 * ga)), anchor="rm")
+            else:
+                cw = min(900, max(440, int(len(label) * 32) + 120))
+                d.rounded_rectangle((cx - cw // 2, 235, cx + cw // 2, 430), radius=18, fill=(4, 18, 28, 210), outline=(56, 232, 255, int(175 * a)), width=2)
+                d.text((cx, 326), label.upper()[:28], font=get_font(48 if len(label) <= 18 else 36), fill=(248, 252, 255, int(255 * a)), anchor="ms")
+                uw = int((cw - 120) * a)
+                d.line((cx - uw // 2, 355, cx + uw // 2, 355), fill=(56, 232, 255, int(225 * a)), width=3)
+                if sub:
+                    d.text((cx, 392), sub.upper()[:46], font=get_font(20, bold=False), fill=(158, 224, 238, int(235 * a)), anchor="ms")
+            return frame.convert("RGB")
+
+        return render_card
+
     # deep_dive fallback template
     bg = make_ocean_bg(deep_dark=True)
     whale_b = get_sperm_whale_body(xray=False)

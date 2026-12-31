@@ -1,4 +1,12 @@
-"""Title -> 24fps minimalist 2D flat-vector documentary + Gemini-Vision-verified Pixabay HD B-roll (English only)."""
+"""Title -> topic-aware English documentary video.
+
+- For 'sperm whale' topics: renders the 5 studio-grade 24fps 2D flat-vector Sperm Whale motion-graphics rigs.
+- For EVERY other topic (Saltwater Crocodile, Great White Shark, Orca, Squid, Space, etc.):
+  NEVER shows a whale rig! Fetches real topic-matched media via Pixabay Videos -> Pixabay Photos ->
+  Wikimedia Commons Photos (all filtered by smart tag checks + Gemini Vision contact sheets), grades them
+  in dark Depth-Theory cinematic style with Ken Burns motion / crossfades, crisp zero-overlap ASS captions,
+  topic-neutral infographic_card fallback, and a monochrome + crimson-arrow thumbnail from THAT topic's footage.
+"""
 import asyncio
 import base64
 import hashlib
@@ -21,9 +29,8 @@ W, H, FPS = 1280, 720, 24
 TITLE = os.environ.get("TITLE", "").strip()
 MINUTES = max(1, min(15, int(os.environ.get("MINUTES") or 5)))
 PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
-PEXELS_API_KEY = os.environ.get("PEXELS_API_KEY", "").strip()
 FAKE = os.environ.get("FAKE") == "1"  # offline test: no API, no TTS
-UA = {"User-Agent": "title-to-video/3.0 (GitHub Actions; %s)" % os.environ.get("GITHUB_REPOSITORY", "local")}
+UA = {"User-Agent": "title-to-video/4.0 (GitHub Actions; %s)" % os.environ.get("GITHUB_REPOSITORY", "local")}
 
 MODELS = [
     m
@@ -44,7 +51,7 @@ ENGLISH_VOICES = [
     "en-GB-RyanNeural",
 ]
 
-MOTION_TEMPLATES = {"encounter_sonar", "scale_comparison", "xray_anatomy", "deep_dive", "ship_incident"}
+WHALE_TEMPLATES = {"encounter_sonar", "scale_comparison", "xray_anatomy", "deep_dive", "ship_incident"}
 
 GRADES = {
     "abyss": "eq=contrast=1.14:brightness=-0.03:saturation=0.48,colorbalance=bs=0.14:bm=0.06:gs=0.03:rs=-0.05,vignette=PI/4.3",
@@ -53,18 +60,28 @@ GRADES = {
     "crimson_alert": "eq=contrast=1.18:brightness=-0.03:saturation=0.40,colorbalance=rs=0.10:rm=0.04:bs=0.04,vignette=PI/4.0",
 }
 
-BAD_TAGS = {
+BASE_BAD_TAGS = {
     "cat", "kitten", "kitty", "dog", "puppy", "rooster", "chicken", "hen", "cock",
-    "bird", "owl", "duck", "goose", "farm", "cow", "horse", "sheep", "goat", "pig",
-    "rabbit", "bunny", "hamster", "monkey", "tiger", "lion", "bear", "elephant",
-    "flower", "rose", "garden", "food", "pizza", "coffee", "car", "traffic", "city",
-    "building", "office", "indoor", "room", "bedroom", "kitchen", "portrait", "selfie",
-    "girl", "boy", "woman", "man", "child", "baby", "wedding", "party", "dance",
-    "music", "guitar", "cartoon", "anime", "drawing", "logo", "icon", "text",
+    "duck", "goose", "farm", "cow", "horse", "sheep", "goat", "pig",
+    "rabbit", "bunny", "hamster", "flower", "rose", "food", "pizza", "coffee",
+    "car", "traffic", "city", "office", "indoor", "room", "bedroom", "kitchen",
+    "selfie", "wedding", "party", "dance", "music", "guitar", "cartoon", "anime",
+    "logo", "icon", "text", "template",
 }
 
 _fonts = {}
 rng = random.SystemRandom()
+
+
+def is_sperm_whale_topic(title=None):
+    t = (title if title is not None else TITLE).lower()
+    return "sperm whale" in t
+
+
+def topic_words(title=None):
+    t = (title if title is not None else TITLE).lower()
+    stop = {"why", "you", "youd", "never", "want", "meet", "the", "and", "with", "into", "from", "what", "how", "would", "could", "survive", "every", "most", "get", "gets", "more"}
+    return {w for w in re.findall(r"[a-z]{3,}", t) if w not in stop}
 
 
 def font(n, bold=True):
@@ -170,9 +187,27 @@ def build_prompt(old):
         f"- opening: {o.get('opening', '')}; headings: {o.get('headings', '')}"
         for o in old[-8:]
     )
-    return f"""[ DARK CINEMATIC 2D DOCUMENTARY SCRIPT & MOTION-GRAPHICS DIRECTOR ]
+    whale_mode = is_sperm_whale_topic()
 
-Act as a documentary writer, marine/science storyteller, and motion-graphics director inspired by minimalist 2D flat-vector educational documentaries and dark ocean explainers.
+    if whale_mode:
+        visual_instructions = """VISUAL MODE SELECTION (SPERM WHALE 2D MOTION GRAPHICS + VERIFIED STOCK)
+For EVERY scene, choose the best "visual_mode" (never repeat the same template consecutively):
+1. "encounter_sonar" — dark teal underwater volumetric rays, scuba diver recoiling with rising bubbles, massive dark-slate sperm whale gliding from right, glowing cyan/white sonar rings + energy streaks, callout label (e.g. "230 DECIBELS").
+2. "scale_comparison" — side-by-side 2D vector whale vs 1.8m diver with cyan ruler (set "callout_label" like "16 TO 20 METERS").
+3. "xray_anatomy" — dark teal glowing cyan X-ray cutaway with scanline sweep and 3 callouts in "items": [{"label": str, "note": str}].
+4. "deep_dive" — vertical diving whale descending into the midnight zone with scrolling depth meter (set "callout_label" like "2,000 METERS").
+5. "ship_incident" — moonlit 1820 wooden whaling ship rocking on dark waves as a massive twin-lobe whale fluke rises (set "callout_label" like "NOVEMBER 1820").
+6. "stock_media" — optional real verified footage (give 2–3 short concrete queries in "search_queries")."""
+    else:
+        visual_instructions = f"""VISUAL MODE SELECTION (100% SPECIFIC TO "{TITLE}")
+- For EVERY scene, use "visual_mode": "stock_media" and provide 3 SHORT, LITERAL search queries in "search_queries" (2–3 plain words each that actually name the exact animal/subject/habitat of "{TITLE}", e.g. for Saltwater Crocodile: ["saltwater crocodile", "crocodile swimming", "crocodile teeth", "mangrove swamp"]).
+- NEVER use vague phrases like "head close up", "eye looking at camera", "terrifying shadow", or "loud sound". Always include the real subject noun!
+- You may use "visual_mode": "infographic_card" for at most 1–2 pure stat/comparison/survival scenes (fill "callout_label", "sub_label", and 2–4 short entries in "items": [{{"label": str, "note": str}}]).
+- NEVER mention whales or ships unless "{TITLE}" is literally about them."""
+
+    return f"""[ DARK CINEMATIC DOCUMENTARY SCRIPT & VISUAL DIRECTOR ]
+
+Act as a master documentary writer, science storyteller, and director inspired by dark, high-retention documentaries like Depth Theory.
 
 TOPIC: {TITLE}
 
@@ -183,32 +218,23 @@ VIDEO SETTINGS
 - No live-action presenter. No talking-head footage. No unnecessary background music. Use appropriate environmental sound effects.
 
 STORYTELLING RULES
-- Open Scene 1 with a gripping second-person hook ("Picture this...") placing the viewer right in the encounter.
-- Build curiosity and suspense continuously across short chapters: hook, scale comparison, biology/X-ray mechanics, real documented incidents, and survival/takeaway conclusion.
-- Keep sentences short, vivid, and scientifically accurate. Never invent stats, dates, or discoveries.
+- Open Scene 1 with a gripping second-person hook ("Picture this...") based on a real encounter with the exact topic.
+- Build curiosity and suspense continuously across short chapters: hook, scale comparison, biology/anatomy, real documented incidents, and survival options / takeaway conclusion.
+- Keep sentences short, vivid, and factually accurate. Never invent stats, dates, or discoveries.
 - End with a memorable takeaway and natural question/CTA.
 
-VISUAL MODE SELECTION (CRITICAL — NO BAD VISUALS!)
-For EVERY scene, choose the best "visual_mode":
-- If the topic involves whales, sperm whales, or deep-ocean encounters, PREFER our studio-grade 24fps 2D flat-vector animated motion-graphics templates:
-  1. "encounter_sonar" — dark teal underwater volumetric rays, scuba diver on left recoiling with rising air bubbles, massive dark-slate sperm whale gliding from right, glowing white & cyan concentric sonar waves + energy streaks, callout label (e.g. "230 DECIBELS")!
-  2. "scale_comparison" — side-by-side 2D flat-vector whale vs 1.8m diver with glowing cyan measurement ruler (set "callout_label" like "16 TO 20 METERS").
-  3. "xray_anatomy" — dark teal glowing cyan X-ray cutaway with animated scanline sweep and 3 anatomy callouts in "items": [{{"label": str, "note": str}}].
-  4. "deep_dive" — vertical diving whale descending into the midnight zone with scrolling depth meter (set "callout_label" like "2,000 METERS").
-  5. "ship_incident" — moody moonlit 1820 wooden whaling ship rocking on dark animated waves as a massive whale tail fluke rises (set "callout_label" like "NOVEMBER 1820").
-- Use "stock_video" ONLY when a scene specifically benefits from real HD ocean/storm/nature footage NOT covered by the 5 templates (give 2–3 SHORT concrete search terms in "pexels_queries", e.g. ["sperm whale", "stormy ocean waves", "scuba diver underwater"] — never generic phrases like "head close up" or "eye looking at camera").
-
-Vary "visual_mode" across scenes so consecutive scenes never repeat the same template!
+{visual_instructions}
 
 Variation code: {rng.getrandbits(40):x}.
-Earlier runs on this topic (use a fresh hook, wording, and visual sequence):
+Earlier runs on this topic (use a fresh hook, wording, and queries):
 {used or "none"}
 
 Return ONLY valid JSON matching this schema:
 {{
   "youtube_title": str,
-  "thumbnail_hook": str (2-4 uppercase words, e.g. "230 DECIBELS"),
-  "thumbnail_sub": str (short uppercase subtitle, e.g. "IT HEARS YOU.."),
+  "thumbnail_hook": str (2-4 uppercase words ending with "..", e.g. "DON'T STEP IN.."),
+  "thumbnail_red_word": str (1-2 words from thumbnail_hook to highlight in red),
+  "thumbnail_sub": str (short uppercase subtitle, optional),
   "main_concept": str,
   "opening_hook": str,
   "description": str,
@@ -219,14 +245,14 @@ Return ONLY valid JSON matching this schema:
       "scene_number": int,
       "timestamp": str (e.g. "0:00-0:15"),
       "chapter_label": str (2-3 uppercase words),
-      "visual_mode": "encounter_sonar|scale_comparison|xray_anatomy|deep_dive|ship_incident|stock_video",
+      "visual_mode": "{'encounter_sonar|scale_comparison|xray_anatomy|deep_dive|ship_incident|stock_media' if whale_mode else 'stock_media|infographic_card'}",
       "voiceover": str (exact English narration, short gripping sentences, max 2 [pause]),
       "visual_description": str,
-      "callout_label": str (short crisp metric/date label, e.g. "230 DECIBELS", "2,000 METERS", "NOVEMBER 1820"),
-      "sub_label": str (short uppercase descriptor under callout_label),
-      "on_screen_text": str (short punchy title, max 5 words),
+      "callout_label": str (short crisp stat/fact/date label),
+      "sub_label": str (short uppercase descriptor),
+      "on_screen_text": str (short punchy label, max 5 words),
       "items": [{{"label": str, "note": str}}],
-      "pexels_queries": [str, str],
+      "search_queries": [str, str, str],
       "grade": "abyss|mono_horror|deep_blue|crimson_alert",
       "sound_design": str,
       "sfx_type": "underwater|sonar|wind|heartbeat|rumble|whoosh|rain|pulse|none"
@@ -236,100 +262,35 @@ Return ONLY valid JSON matching this schema:
 
 
 def fake_script():
+    if is_sperm_whale_topic():
+        return {
+            "youtube_title": TITLE,
+            "thumbnail_hook": "230 DECIBELS",
+            "thumbnail_red_word": "DECIBELS",
+            "thumbnail_sub": "IT HEARS YOU..",
+            "main_concept": "Sperm whale sonar, scale, biology, and the 1820 Essex encounter.",
+            "opening_hook": "Picture this. Dark teal water. Then the click hits.",
+            "description": "Offline sperm whale 2D motion graphics test.",
+            "tags": ["sperm whale", "documentary"],
+            "conclusion": "Respect the deep.",
+            "scenes": [
+                {"scene_number": 1, "timestamp": "0:00-0:10", "chapter_label": "THE ENCOUNTER", "visual_mode": "encounter_sonar", "voiceover": "Picture this. [pause] Then the click hits.", "visual_description": "Diver and sperm whale sonar.", "callout_label": "230 DECIBELS", "sub_label": "ECHOLOCATION CLICK PEAK", "on_screen_text": "230 Decibels", "items": [], "search_queries": ["sperm whale"], "grade": "abyss", "sound_design": "Sonar", "sfx_type": "sonar"},
+                {"scene_number": 2, "timestamp": "0:10-0:20", "chapter_label": "SCALE", "visual_mode": "scale_comparison", "voiceover": "Twenty meters long.", "visual_description": "Scale comparison.", "callout_label": "16 TO 20 METERS", "sub_label": "SPERM WHALE vs 1.8m DIVER", "on_screen_text": "Giant Scale", "items": [], "search_queries": ["whale"], "grade": "deep_blue", "sound_design": "Underwater", "sfx_type": "underwater"},
+            ],
+        }
     return {
         "youtube_title": TITLE,
-        "thumbnail_hook": "230 DECIBELS",
-        "thumbnail_sub": "IT HEARS YOU..",
-        "main_concept": "A 24fps minimalist 2D flat-vector deep-sea documentary exploring sperm whale sonar, scale, biology, and the 1820 Essex encounter.",
-        "opening_hook": "Picture this. You float in dark teal water. Then a soundwave hits your chest.",
-        "description": "Offline 2D flat-vector motion-graphics documentary test.",
-        "tags": ["sperm whale", "ocean documentary", "2d animation", "marine biology"],
-        "conclusion": "In the midnight zone, sound rules everything. Would you dare dive into the dark?",
+        "thumbnail_hook": "DON'T STEP IN..",
+        "thumbnail_red_word": "STEP IN..",
+        "thumbnail_sub": "",
+        "main_concept": f"Offline topic-specific documentary test for {TITLE}.",
+        "opening_hook": "Picture this. Murky shallow water. Zero ripples.",
+        "description": "Offline non-whale topic test.",
+        "tags": ["documentary", "wildlife"],
+        "conclusion": "Respect apex predators in their own territory.",
         "scenes": [
-            {
-                "scene_number": 1,
-                "timestamp": "0:00-0:12",
-                "chapter_label": "THE ENCOUNTER",
-                "visual_mode": "encounter_sonar",
-                "voiceover": "Picture this. [pause] Dark teal water surrounds you. From the right, a massive shadow glides closer. Then the click hits.",
-                "visual_description": "Scuba diver floats left as sperm whale glides from right and emits 230 dB cyan sonar rings.",
-                "callout_label": "230 DECIBELS",
-                "sub_label": "ECHOLOCATION CLICK PEAK",
-                "on_screen_text": "230 Decibels Underwater",
-                "items": [],
-                "pexels_queries": ["sperm whale"],
-                "grade": "abyss",
-                "sound_design": "Deep underwater drone with sharp sonar click burst.",
-                "sfx_type": "sonar",
-            },
-            {
-                "scene_number": 2,
-                "timestamp": "0:12-0:24",
-                "chapter_label": "SCALE",
-                "visual_mode": "scale_comparison",
-                "voiceover": "Next to a human diver, [pause] a full-grown bull stretches up to twenty meters long.",
-                "visual_description": "Side-by-side 2D flat-vector whale vs 1.8m diver with cyan scale ruler.",
-                "callout_label": "16 TO 20 METERS",
-                "sub_label": "ADULT SPERM WHALE vs 1.8m DIVER",
-                "on_screen_text": "Built Like A Bus",
-                "items": [],
-                "pexels_queries": ["whale underwater"],
-                "grade": "deep_blue",
-                "sound_design": "Low underwater current.",
-                "sfx_type": "underwater",
-            },
-            {
-                "scene_number": 3,
-                "timestamp": "0:24-0:36",
-                "chapter_label": "ANATOMY // X-RAY",
-                "visual_mode": "xray_anatomy",
-                "voiceover": "Inside its square head sits the spermaceti organ. [pause] Behind it lies the largest brain ever known.",
-                "visual_description": "Glowing cyan X-ray cutaway with animated scanline sweep and anatomy callouts.",
-                "callout_label": "SPERMACETI ORGAN",
-                "sub_label": "BIOLOGICAL SONAR LENS",
-                "on_screen_text": "Inside The Giant",
-                "items": [
-                    {"label": "SPERMACETI ORGAN", "note": "Focuses 230 dB clicks"},
-                    {"label": "LARGEST BRAIN", "note": "Up to 8 kg mass"},
-                    {"label": "RIBCAGE & LUNGS", "note": "Folds under pressure"},
-                ],
-                "pexels_queries": ["whale anatomy"],
-                "grade": "abyss",
-                "sound_design": "Low rhythmic acoustic pulse.",
-                "sfx_type": "pulse",
-            },
-            {
-                "scene_number": 4,
-                "timestamp": "0:36-0:48",
-                "chapter_label": "1820 INCIDENT",
-                "visual_mode": "ship_incident",
-                "voiceover": "In November eighteen twenty, [pause] a bull sperm whale rammed and sank the whaling ship Essex.",
-                "visual_description": "Moonlit 1820 whaling ship rocking on dark waves as whale fluke towers beside it.",
-                "callout_label": "NOVEMBER 1820",
-                "sub_label": "THE WHALING SHIP ESSEX",
-                "on_screen_text": "The Essex Attack",
-                "items": [],
-                "pexels_queries": ["stormy ocean night"],
-                "grade": "crimson_alert",
-                "sound_design": "Low wind and deep rumble.",
-                "sfx_type": "rumble",
-            },
-            {
-                "scene_number": 5,
-                "timestamp": "0:48-1:00",
-                "chapter_label": "THE ABYSS",
-                "visual_mode": "deep_dive",
-                "voiceover": "Two thousand meters down, light disappears completely. [pause] Subscribe for more deep ocean mysteries.",
-                "visual_description": "Vertical diving sperm whale descending past a scrolling 2,000 M depth gauge.",
-                "callout_label": "2,000 METERS",
-                "sub_label": "THE MIDNIGHT ZONE",
-                "on_screen_text": "Into Crushing Dark",
-                "items": [],
-                "pexels_queries": ["deep ocean dark"],
-                "grade": "abyss",
-                "sound_design": "Slow fading heartbeat pulse.",
-                "sfx_type": "heartbeat",
-            },
+            {"scene_number": 1, "timestamp": "0:00-0:10", "chapter_label": "THE AMBUSH", "visual_mode": "stock_media", "voiceover": "Picture this. [pause] Murky shallow water. Something waits inches below the surface.", "visual_description": "Crocodile eyes just above murky water.", "callout_label": "3,700 PSI", "sub_label": "BITE FORCE RECORD", "on_screen_text": "3,700 PSI Bite Force", "items": [], "search_queries": ["saltwater crocodile", "crocodile water"], "grade": "abyss", "sound_design": "Deep rumble", "sfx_type": "rumble"},
+            {"scene_number": 2, "timestamp": "0:10-0:20", "chapter_label": "SURVIVAL RULES", "visual_mode": "infographic_card", "voiceover": "Stay far back from murky banks. [pause] Speed ends the mistake instantly.", "visual_description": "Topic-neutral survival infographic card.", "callout_label": "SURVIVAL OPTIONS", "sub_label": "SALTWATER CROCODILE SAFETY", "on_screen_text": "Stay Back From Shore", "items": [{"label": "Keep 5m+ buffer", "note": "Strike range is fast"}, {"label": "Avoid murky banks", "note": "Ambush zone at dusk"}, {"label": "Never wade alone", "note": "Zero warning ripples"}], "search_queries": ["mangrove swamp"], "grade": "crimson_alert", "sound_design": "Heartbeat", "sfx_type": "heartbeat"},
         ],
     }
 
@@ -340,7 +301,7 @@ def write_script(old):
     data = ask_gemini_parts([{"text": build_prompt(old)}], temperature=0.95, timeout=180)
     scenes = data.get("scenes") or []
     assert len(scenes) >= 3 and all((s.get("voiceover") or s.get("narration")) for s in scenes)
-    print(f"Script ready: {len(scenes)} scenes", flush=True)
+    print(f"Script ready: {len(scenes)} scenes (whale_mode={is_sperm_whale_topic()})", flush=True)
     return data
 
 
@@ -442,13 +403,13 @@ def speak(text, voice, rate, pitch, out_path, work_prefix):
     display_text = clean_narration_for_display(text)
     if FAKE:
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "5.8", out_path],
+            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "5.0", out_path],
             check=True,
         )
         words = display_text.split()
         caps = []
         chunk_count = max(1, math.ceil(len(words) / 7))
-        span = 5.3 / chunk_count
+        span = 4.5 / chunk_count
         for i in range(0, len(words), 7):
             idx = i // 7
             caps.append((idx * span + 0.15, (idx + 1) * span + 0.15, " ".join(words[i : i + 7])))
@@ -494,7 +455,8 @@ def speak(text, voice, rate, pitch, out_path, work_prefix):
 
 
 # ---------------------------------------------------------------------------
-# Strictly tag-filtered + Gemini-Vision-verified Pixabay HD stock B-roll
+# Multi-source topic-accurate media (Pixabay Video -> Pixabay Photo -> Wikimedia Photo)
+# ALL verified with smart tag checks + Gemini Vision contact sheets!
 # ---------------------------------------------------------------------------
 
 def download_file(url, dest, timeout=60):
@@ -506,7 +468,7 @@ def download_file(url, dest, timeout=60):
                 for chunk in r.iter_content(chunk_size=65536):
                     if chunk:
                         f.write(chunk)
-        return os.path.exists(dest) and os.path.getsize(dest) > 10_000
+        return os.path.exists(dest) and os.path.getsize(dest) > 8_000
     except Exception:
         return False
 
@@ -515,9 +477,14 @@ def tags_look_relevant(tags_str, query):
     tags_set = {w.strip().lower() for w in re.split(r"[,;\s]+", str(tags_str or "")) if w.strip()}
     if not tags_set:
         return False
-    if tags_set & BAD_TAGS:
+    allowed = topic_words()
+    bad = BASE_BAD_TAGS - allowed
+    if tags_set & bad:
         return False
-    q_words = {w.lower() for w in re.findall(r"[a-zA-Z]{3,}", query) if w.lower() not in {"the", "and", "with", "into", "from", "dark", "deep", "close", "big", "giant", "massive", "under", "looking"}}
+    q_words = {
+        w.lower() for w in re.findall(r"[a-zA-Z]{3,}", query)
+        if w.lower() not in {"the", "and", "with", "into", "from", "dark", "deep", "close", "big", "giant", "massive", "under", "looking"}
+    }
     return bool(q_words & tags_set) if q_words else True
 
 
@@ -538,11 +505,11 @@ def pick_pixabay_video_url(videos_dict):
 
 
 def vision_filter_candidates(scene, candidates):
-    """Build a numbered contact sheet of candidate thumbnails and ask Gemini Vision which ones genuinely fit."""
+    """Build a numbered contact sheet of candidate thumbnails and ask Gemini Vision which genuinely match TITLE & scene."""
     if not candidates or FAKE:
         return []
     thumbs = []
-    for idx, cand in enumerate(candidates[:6]):
+    for idx, cand in enumerate(candidates[:9]):
         turl = cand.get("thumb")
         if not turl:
             continue
@@ -567,12 +534,12 @@ def vision_filter_candidates(scene, candidates):
     sheet.save(buf, format="JPEG", quality=82)
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     prompt = (
-        f"You are a strict documentary film editor checking stock footage thumbnails.\n"
+        f"You are a strict documentary editor selecting real visuals for a YouTube video titled: \"{TITLE}\".\n"
         f"Scene narration: {scene.get('voiceover', '')}\n"
         f"Target visual: {scene.get('visual_description', '')}\n"
         f"Inspect the numbered tiles in this image. Return ONLY valid JSON: {{\"good\": [int, ...]}} "
-        f"listing ONLY tile numbers that genuinely depict the ocean/marine/ship/nature subject matching the scene. "
-        f"REJECT cats, birds, roosters, pets, land animals, cars, buildings, cartoons, or text overlays."
+        f"listing tile numbers (best first) that ACTUALLY show the exact subject, animal, or habitat relevant to \"{TITLE}\" and this scene. "
+        f"REJECT unrelated animals (e.g. cats, roosters, pets, fish when topic is a reptile/mammal), cartoons, logos, or text overlays."
     )
     try:
         res = ask_gemini_parts(
@@ -586,12 +553,10 @@ def vision_filter_candidates(scene, candidates):
         return []
 
 
-def fetch_verified_pixabay(scene, queries, seen_ids, out_prefix, max_items=2):
+def collect_pixabay_video_candidates(queries, seen_ids, seen_local):
+    out = []
     if not PIXABAY_API_KEY:
-        return [], []
-    candidates = []
-    seen_local = set()
-
+        return out
     for q in queries:
         try:
             r = requests.get(
@@ -614,25 +579,151 @@ def fetch_verified_pixabay(scene, queries, seen_ids, out_prefix, max_items=2):
             thumb = (vids.get("tiny") or {}).get("thumbnail") or (vids.get("small") or {}).get("thumbnail") or (vids.get("medium") or {}).get("thumbnail")
             if link and thumb:
                 seen_local.add(vid)
-                candidates.append({"id": vid, "type": "video", "url": link, "thumb": thumb, "credit": f"Pixabay Video: {v.get('user', 'creator')} ({v.get('pageURL', '')})"})
+                out.append({"id": vid, "type": "video", "url": link, "thumb": thumb, "credit": f"Pixabay Video: {v.get('user', 'creator')} ({v.get('pageURL', '')})"})
+    return out
 
-    if not candidates:
-        return [], []
 
-    verified = vision_filter_candidates(scene, candidates)
+def collect_pixabay_photo_candidates(queries, seen_ids, seen_local):
+    out = []
+    if not PIXABAY_API_KEY:
+        return out
+    for q in queries:
+        try:
+            r = requests.get(
+                "https://pixabay.com/api/",
+                headers=UA,
+                timeout=20,
+                params={
+                    "key": PIXABAY_API_KEY,
+                    "q": q,
+                    "image_type": "photo",
+                    "orientation": "horizontal",
+                    "min_width": 900,
+                    "per_page": 12,
+                    "safesearch": "true",
+                },
+            )
+            hits = r.json().get("hits", []) if r.ok else []
+        except Exception:
+            hits = []
+        for ph in hits:
+            pid = f"pbp:{ph.get('id')}"
+            if pid in seen_ids or pid in seen_local:
+                continue
+            if not tags_look_relevant(ph.get("tags", ""), q):
+                continue
+            link = ph.get("largeImageURL") or ph.get("webformatURL")
+            thumb = ph.get("webformatURL") or link
+            if link and thumb:
+                seen_local.add(pid)
+                out.append({"id": pid, "type": "photo", "url": link, "thumb": thumb, "credit": f"Pixabay Photo: {ph.get('user', 'creator')} ({ph.get('pageURL', '')})"})
+    return out
+
+
+def collect_wikimedia_candidates(queries, seen_ids, seen_local):
+    out = []
+    for q in queries:
+        try:
+            r = requests.get(
+                "https://commons.wikimedia.org/w/api.php",
+                headers=UA,
+                timeout=25,
+                params={
+                    "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6,
+                    "gsrsearch": f"{q} filetype:bitmap", "gsrlimit": 10, "prop": "imageinfo",
+                    "iiprop": "url|extmetadata|size", "iiurlwidth": 1400,
+                },
+            )
+            pages = list(r.json().get("query", {}).get("pages", {}).values())
+        except Exception:
+            pages = []
+        for p in pages:
+            title = p.get("title", "")
+            wid = f"wm:{title}"
+            if wid in seen_ids or wid in seen_local:
+                continue
+            info = (p.get("imageinfo") or [{}])[0]
+            meta = info.get("extmetadata") or {}
+            lic = meta.get("LicenseShortName", {}).get("value", "")
+            if info.get("width", 0) < 850 or info.get("width", 0) < info.get("height", 1) * 1.1:
+                continue
+            if not re.match(r"(CC0|CC BY|Public domain)", lic, re.I) or re.search(r"\bN[CD]\b", lic):
+                continue
+            url = info.get("thumburl") or info.get("url")
+            if url:
+                artist = re.sub("<[^>]+>", "", meta.get("Artist", {}).get("value", "unknown")).strip()
+                seen_local.add(wid)
+                out.append({"id": wid, "type": "photo", "url": url, "thumb": url, "credit": f"Wikimedia: {title[5:]} by {artist} ({lic}) {info.get('descriptionurl', '')}"})
+    return out
+
+
+def fetch_verified_media(scene, queries, seen_ids, out_prefix, max_items=2):
+    """Fetch up to max_items strictly verified real media: Pixabay Videos -> Pixabay Photos -> Wikimedia Photos."""
     media, credits = [], []
-    for c in verified[:max_items]:
-        dest = f"{out_prefix}_{len(media)}.mp4"
-        if download_file(c["url"], dest, timeout=90):
-            seen_ids.add(c["id"])
-            media.append((c["type"], dest))
-            credits.append(c["credit"])
+    seen_local = set()
+
+    # Source 1: Pixabay HD Videos
+    vid_cands = collect_pixabay_video_candidates(queries, seen_ids, seen_local)
+    if vid_cands:
+        for c in vision_filter_candidates(scene, vid_cands)[:max_items]:
+            dest = f"{out_prefix}_v{len(media)}.mp4"
+            if download_file(c["url"], dest, timeout=90):
+                seen_ids.add(c["id"])
+                media.append(("video", dest))
+                credits.append(c["credit"])
+
+    # Source 2: Pixabay HD Photos
+    if len(media) < max_items:
+        ph_cands = collect_pixabay_photo_candidates(queries, seen_ids, seen_local)
+        if ph_cands:
+            for c in vision_filter_candidates(scene, ph_cands)[: max_items - len(media)]:
+                dest = f"{out_prefix}_p{len(media)}.jpg"
+                if download_file(c["url"], dest, timeout=60):
+                    seen_ids.add(c["id"])
+                    media.append(("photo", dest))
+                    credits.append(c["credit"])
+
+    # Source 3: Wikimedia Commons high-res CC Photos (huge encyclopedia coverage for ANY creature/topic!)
+    if len(media) < max_items:
+        wm_cands = collect_wikimedia_candidates(queries, seen_ids, seen_local)
+        if wm_cands:
+            for c in vision_filter_candidates(scene, wm_cands)[: max_items - len(media)]:
+                dest = f"{out_prefix}_w{len(media)}.jpg"
+                if download_file(c["url"], dest, timeout=60):
+                    seen_ids.add(c["id"])
+                    media.append(("photo", dest))
+                    credits.append(c["credit"])
+
     return media, credits
 
 
 # ---------------------------------------------------------------------------
-# ASS subtitles (strictly NON-OVERLAPPING) + HUD + composite
+# Subshot grading, ASS subtitles (ZERO overlap), badge (NO timestamp), thumbnail
 # ---------------------------------------------------------------------------
+
+def render_subshot(item_type, path, shot_dur, grade_filter, zoom_in, out_mp4):
+    frames = max(int(round(shot_dur * FPS)), FPS)
+    if item_type == "video":
+        vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},setsar=1,{grade_filter},format=yuv420p"
+        cmd = [
+            "ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", path,
+            "-t", f"{shot_dur:.3f}", "-vf", vf, "-an",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", out_mp4,
+        ]
+    else:
+        zexpr = "min(1.0+0.0010*on\\,1.14)" if zoom_in else "max(1.14-0.0010*on\\,1.0)"
+        vf = (
+            f"scale=1600:-1,zoompan=z='{zexpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+            f"d={frames}:s={W}x{H}:fps={FPS},setsar=1,{grade_filter},format=yuv420p"
+        )
+        cmd = [
+            "ffmpeg", "-v", "error", "-y", "-i", path,
+            "-t", f"{shot_dur:.3f}", "-vf", vf, "-an",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", out_mp4,
+        ]
+    subprocess.run(cmd, check=True)
+    return out_mp4
+
 
 def ass_time(sec):
     sec = max(0.0, sec)
@@ -666,7 +757,7 @@ def write_scene_ass(scene, caps, dur, out_ass, include_title=True):
     if include_title and on_text:
         end_t = min(dur - 0.35, max(3.6, dur * 0.65))
         lines.append(f"Dialogue: 1,{ass_time(0.25)},{ass_time(end_t)},Title,,0,0,0,,{{\\fad(400,500)}}{ass_escape(on_text)}")
-    # Clamp every caption strictly before the next caption starts (zero overlap!).
+    # Strictly prevent overlapping captions.
     for idx, (s, e, txt) in enumerate(caps):
         nxt = caps[idx + 1][0] if idx + 1 < len(caps) else dur
         end_t = min(e + 0.16, nxt - 0.05, dur - 0.15)
@@ -677,7 +768,8 @@ def write_scene_ass(scene, caps, dur, out_ass, include_title=True):
     return out_ass
 
 
-def build_badge_png(scene, start_clock, out_png):
+def build_badge_png(scene, out_png):
+    """Sleek top-left chapter badge (NO timestamp)."""
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img, "RGBA")
     ch = (scene.get("chapter_label") or f"SCENE {scene.get('scene_number', 1)}").upper()[:24]
@@ -690,24 +782,79 @@ def build_badge_png(scene, start_clock, out_png):
     return out_png
 
 
-def render_thumbnail(script):
-    """Render crisp viral 16:9 thumbnail from our signature 2D vector encounter_sonar blast frame."""
-    scene = {
-        "scene_number": 1,
-        "callout_label": script.get("thumbnail_hook") or "230 DECIBELS",
-        "sub_label": script.get("thumbnail_sub") or "IT HEARS YOU..",
-    }
-    fn = ms.make_scene_renderer("encounter_sonar", scene)
-    frame = fn(3.7, 9.0)
-    frame.save("output/thumbnail.jpg", quality=93)
+def render_thumbnail(script, thumb_base_mp4=None):
+    """Topic-aware thumbnail: sperm whale sonar blast for sperm whales, Depth-Theory monochrome+crimson hook for ALL other topics."""
+    if is_sperm_whale_topic():
+        scene = {
+            "scene_number": 1,
+            "callout_label": script.get("thumbnail_hook") or "230 DECIBELS",
+            "sub_label": script.get("thumbnail_sub") or "IT HEARS YOU..",
+        }
+        fn = ms.make_scene_renderer("encounter_sonar", scene)
+        fn(3.7, 9.0).save("output/thumbnail.jpg", quality=93)
+        return
+
+    raw_jpg = "work/thumb_raw.jpg"
+    if thumb_base_mp4 and os.path.exists(thumb_base_mp4):
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", "1.2", "-i", thumb_base_mp4, "-frames:v", "1", raw_jpg], check=True)
+        img = ImageOps.fit(Image.open(raw_jpg).convert("RGB"), (W, H))
+    else:
+        fn = ms.make_scene_renderer("infographic_card", {"scene_number": 1, "callout_label": TITLE, "sub_label": script.get("thumbnail_hook", "")})
+        img = fn(2.0, 5.0)
+
+    gray = ImageOps.grayscale(img)
+    gray = ImageOps.autocontrast(gray, cutoff=1)
+    gray = ImageEnhance.Contrast(gray).enhance(1.30)
+    gray = ImageEnhance.Brightness(gray).enhance(0.92)
+    gray = gray.filter(ImageFilter.UnsharpMask(radius=1.8, percent=110, threshold=4))
+    frame = gray.convert("RGBA")
+
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov, "RGBA")
+    for yy in range(210):
+        d.line((0, yy, W, yy), fill=(0, 0, 0, int(205 * (1 - yy / 210))))
+    r = random.Random(42)
+    for _ in range(90):
+        x, y = r.uniform(0, W), r.uniform(0, H)
+        rad = r.uniform(1.0, 2.8)
+        d.ellipse((x - rad, y - rad, x + rad, y + rad), fill=(255, 255, 255, r.randint(30, 110)))
+
+    pts = []
+    for k in range(30):
+        u = k / 29.0
+        bx = (1 - u) ** 2 * 430 + 2 * (1 - u) * u * 235 + u ** 2 * 185
+        by = (1 - u) ** 2 * 175 + 2 * (1 - u) * u * 245 + u ** 2 * 455
+        pts.append((bx, by))
+    d.line(pts, fill=(230, 45, 58, 250), width=11, joint="curve")
+    ex, ey = pts[-1]
+    d.polygon([(ex, ey + 14), (ex - 22, ey - 22), (ex + 22, ey - 16)], fill=(230, 45, 58, 255))
+
+    hook = (script.get("thumbnail_hook") or "DON'T GET CLOSE..").upper().strip()
+    red_part = (script.get("thumbnail_red_word") or "").upper().strip()
+    f_hook = font(82)
+    total_w = d.textlength(hook, font=f_hook)
+    if total_w > W - 96:
+        f_hook = font(64)
+        total_w = d.textlength(hook, font=f_hook)
+    x_cur, y_pos = (W - total_w) / 2, 34
+    if red_part and red_part in hook:
+        before, _, after = hook.partition(red_part)
+        for seg, col in ((before, (255, 255, 255, 255)), (red_part, (238, 46, 62, 255)), (after, (255, 255, 255, 255))):
+            if seg:
+                d.text((x_cur, y_pos), seg, font=f_hook, fill=col, stroke_width=6, stroke_fill=(0, 0, 0, 255))
+                x_cur += d.textlength(seg, font=f_hook)
+    else:
+        d.text((W // 2, y_pos), hook, font=f_hook, fill=(255, 255, 255, 255), anchor="ma", stroke_width=6, stroke_fill=(0, 0, 0, 255))
+
+    Image.alpha_composite(frame, ov).convert("RGB").save("output/thumbnail.jpg", quality=93)
 
 
-def fallback_template_for_scene(i):
+def whale_template_for_scene(i):
     order = ["encounter_sonar", "scale_comparison", "xray_anatomy", "ship_incident", "deep_dive"]
     return order[i % len(order)]
 
 
-def render_scene(i, scene, start_clock, seen_ids, voice, rate, pitch):
+def render_scene(i, scene, seen_ids, voice, rate, pitch):
     voiceover_text = scene.get("voiceover") or scene.get("narration") or ""
     voice_mp3 = f"work/{i}_vo.mp3"
     caps = speak(voiceover_text, voice, rate, pitch, voice_mp3, f"work/{i}")
@@ -716,41 +863,54 @@ def render_scene(i, scene, start_clock, seen_ids, voice, rate, pitch):
     exact_dur = frames / FPS
 
     requested_mode = (scene.get("visual_mode") or "").lower().strip()
+    whale_mode = is_sperm_whale_topic()
     credits = []
     used_mode = ""
     base_mp4 = f"work/{i}_base.mp4"
+    got_real_media = False
 
-    if requested_mode == "stock_video" and not FAKE and PIXABAY_API_KEY:
-        queries = scene.get("pexels_queries") or []
+    if whale_mode and requested_mode in WHALE_TEMPLATES:
+        ms.render_motion_scene(requested_mode, scene, exact_dur, base_mp4)
+        used_mode = f"motion:{requested_mode}"
+    elif not whale_mode and requested_mode == "infographic_card":
+        ms.render_motion_scene("infographic_card", scene, exact_dur, base_mp4)
+        used_mode = "motion:infographic_card"
+    elif not FAKE:
+        queries = scene.get("search_queries") or scene.get("pexels_queries") or [TITLE]
         if isinstance(queries, str):
             queries = [queries]
-        queries = [str(q).strip() for q in queries if str(q).strip()]
-        media, credits = fetch_verified_pixabay(scene, queries, seen_ids, f"work/{i}_pb", max_items=2)
+        queries = [str(q).strip() for q in queries if str(q).strip()] or [TITLE]
+        # Ensure at least one clean query directly references the topic words
+        media, credits = fetch_verified_media(scene, queries, seen_ids, f"work/{i}_m", max_items=2)
         if media:
             grade_filter = GRADES.get((scene.get("grade") or "abyss").lower(), GRADES["abyss"])
             if len(media) >= 2 and exact_dur >= 6.0:
                 fade = 0.45
                 d1 = exact_dur * 0.5 + fade * 0.5
-                s_paths = []
-                for idx, (_, mpath) in enumerate(media[:2]):
-                    sp = f"work/{i}_sub_{idx}.mp4"
-                    vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},setsar=1,{grade_filter},format=yuv420p"
-                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", mpath, "-t", f"{d1:.3f}", "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", sp], check=True)
-                    s_paths.append(sp)
+                s1 = render_subshot(media[0][0], media[0][1], d1, grade_filter, True, f"work/{i}_sub0.mp4")
+                s2 = render_subshot(media[1][0], media[1][1], d1, grade_filter, False, f"work/{i}_sub1.mp4")
                 offset = max(0.2, d1 - fade)
-                subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", s_paths[0], "-i", s_paths[1], "-filter_complex", f"[0:v][1:v]xfade=transition=fade:duration={fade:.2f}:offset={offset:.3f},format=yuv420p[v]", "-map", "[v]", "-t", f"{exact_dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", base_mp4], check=True)
+                subprocess.run(
+                    ["ffmpeg", "-v", "error", "-y", "-i", s1, "-i", s2, "-filter_complex", f"[0:v][1:v]xfade=transition=fade:duration={fade:.2f}:offset={offset:.3f},format=yuv420p[v]", "-map", "[v]", "-t", f"{exact_dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", base_mp4],
+                    check=True,
+                )
             else:
-                vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},setsar=1,{grade_filter},format=yuv420p"
-                subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", media[0][1], "-t", f"{exact_dur:.3f}", "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", base_mp4], check=True)
-            used_mode = f"stock_verified({len(media)})"
+                render_subshot(media[0][0], media[0][1], exact_dur, grade_filter, i % 2 == 0, base_mp4)
+            used_mode = "media:" + "+".join(m[0] for m in media)
+            got_real_media = True
 
     if not used_mode:
-        tpl = requested_mode if requested_mode in MOTION_TEMPLATES else fallback_template_for_scene(i)
-        ms.render_motion_scene(tpl, scene, exact_dur, base_mp4)
-        used_mode = f"motion:{tpl}"
+        if whale_mode:
+            tpl = whale_template_for_scene(i)
+            ms.render_motion_scene(tpl, scene, exact_dur, base_mp4)
+            used_mode = f"motion:{tpl}"
+        else:
+            # Topic-neutral card — NEVER a sperm whale on a non-whale topic!
+            ms.render_motion_scene("infographic_card", scene, exact_dur, base_mp4)
+            used_mode = "motion:infographic_card"
 
-    badge_png = build_badge_png(scene, start_clock, f"work/{i}_badge.png")
-    include_title = used_mode.startswith("stock_verified")
+    badge_png = build_badge_png(scene, f"work/{i}_badge.png")
+    include_title = used_mode.startswith("media:")
     ass_path = write_scene_ass(scene, caps, exact_dur, f"work/{i}.ass", include_title=include_title)
     sfx_wav = generate_sfx_wav(scene.get("sfx_type", "none"), exact_dur, f"work/{i}_sfx.wav")
 
@@ -782,7 +942,7 @@ def render_scene(i, scene, start_clock, seen_ids, voice, rate, pitch):
     ]
     subprocess.run(cmd, check=True)
     print(f"scene {i + 1} [{used_mode} | sfx={scene.get('sfx_type', 'none')}] done ({exact_dur:.1f}s)", flush=True)
-    return exact_dur, credits
+    return exact_dur, credits, (base_mp4 if got_real_media else None)
 
 
 def format_youtube_txt(script, chapters, credits, clock):
@@ -796,7 +956,7 @@ def format_youtube_txt(script, chapters, credits, clock):
                     f"### SCENE {num} ({ts}) — {s.get('chapter_label', '')} [{s.get('visual_mode', '')}]",
                     f"VOICEOVER:\n{s.get('voiceover') or s.get('narration') or ''}",
                     f"VISUAL DESCRIPTION:\n{s.get('visual_description', '')}",
-                    f"CALLOUT: {s.get('callout_label', '')} | {s.get('sub_label', '')}",
+                    f"SEARCH QUERIES: {', '.join(s.get('search_queries') or s.get('pexels_queries') or [])}",
                     f"SOUND DESIGN:\n{s.get('sound_design', '')} [sfx: {s.get('sfx_type', 'none')}]",
                 ]
             )
@@ -807,7 +967,7 @@ def format_youtube_txt(script, chapters, credits, clock):
         f"3. OPENING HOOK\n{script.get('opening_hook', '')}\n\n"
         f"YOUTUBE DESCRIPTION\n{script.get('description', '')}\n\n"
         f"CHAPTERS (Total: {int(clock // 60)}:{int(clock % 60):02d})\n" + "\n".join(chapters) + "\n\n"
-        f"FOOTAGE CREDITS\n" + ("\n".join(credits) or "2D flat-vector motion graphics rendered in-house (no third-party clips used).") + "\n\n"
+        f"FOOTAGE CREDITS\n" + ("\n".join(credits) or "2D flat-vector motion graphics rendered in-house.") + "\n\n"
         f"SCENE-BY-SCENE SCRIPT\n\n" + "\n\n".join(scene_blocks) + "\n\n"
         f"FINAL CONCLUSION\n{script.get('conclusion', '')}\n\n"
         f"TAGS\n" + ", ".join(script.get("tags", [])) + "\n"
@@ -832,19 +992,22 @@ def main():
     voice = pick_voice(old)
     rate = f"{rng.randrange(-8, -3):+d}%"
     pitch = "-2Hz"
-    print(f"Voice: {voice} (rate={rate}, pitch={pitch}) | Target: {MINUTES}m", flush=True)
+    print(f"Topic mode: {'sperm-whale-2d' if is_sperm_whale_topic() else 'dynamic-verified-media'} | Voice: {voice} (rate={rate})", flush=True)
 
     chapters, credits, clock = [], [], 0.0
+    thumb_candidate_mp4 = None
     scenes = script["scenes"]
     for i, scene in enumerate(scenes):
         ts = f"{int(clock // 60)}:{int(clock % 60):02d}"
         lbl = (scene.get("chapter_label") or f"Scene {i + 1}").strip()
         chapters.append(f"{ts} {lbl}")
-        elapsed, scene_credits = render_scene(i, scene, clock, seen_ids, voice, rate, pitch)
+        elapsed, scene_credits, real_mp4 = render_scene(i, scene, seen_ids, voice, rate, pitch)
+        if real_mp4 and not thumb_candidate_mp4:
+            thumb_candidate_mp4 = real_mp4
         credits += scene_credits
         clock += elapsed
 
-    render_thumbnail(script)
+    render_thumbnail(script, thumb_candidate_mp4)
 
     with open("work/list.txt", "w", encoding="utf-8") as f:
         f.writelines(f"file '{i}.mp4'\n" for i in range(len(scenes)))
