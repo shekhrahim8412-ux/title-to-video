@@ -27,6 +27,24 @@
    "svg_scenes": 5,
    "opening": "Picture this. You dive into ink-black depths. A massive square head emerges from the abyss. It locks right onto you.",
    "headings": "The Silent Shadow | 50 Tons of Muscle | 230 Decibels | History of Impact | Subscribe for More"
+  },
+  {
+   "voice": "en-GB-RyanNeural",
+   "minutes": 1,
+   "media": [
+    "pbv:110877",
+    "pbv:157363",
+    "pbv:169144",
+    "pbv:185135",
+    "pbv:312",
+    "pbv:377681",
+    "pbv:53020",
+    "pbv:54183",
+    "pbv:54265",
+    "pbv:917"
+   ],
+   "opening": "Picture this. You are floating in an endless ocean void. Without warning, a massive vertical shadow emerges. It is a fifty-ton sperm whale.",
+   "headings": "FIFTY TONS OF LIVING MUSCLE | THE LARGEST BRAIN ON EARTH | LETHAL ECHOLOCATION CLICKS | THE ESSEX ATTACK | NO ESCAPE IN THE DEEP"
   }
  ]
 }
