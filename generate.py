@@ -1,5 +1,6 @@
-"""Title -> dark cinematic English documentary video (Depth-Theory style) using real Pexels HD footage + Wikimedia fallback, dark grading, sonar/depth HUD, ASS subtitles, environmental SFX, and monochrome+crimson thumbnail."""
+"""Title -> 24fps minimalist 2D flat-vector documentary + Gemini-Vision-verified Pixabay HD B-roll (English only)."""
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -14,13 +15,15 @@ import time
 import requests
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
+import motion_scenes as ms
+
 W, H, FPS = 1280, 720, 24
 TITLE = os.environ.get("TITLE", "").strip()
 MINUTES = max(1, min(15, int(os.environ.get("MINUTES") or 5)))
 PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
 PEXELS_API_KEY = os.environ.get("PEXELS_API_KEY", "").strip()
-FAKE = os.environ.get("FAKE") == "1"  # offline test: synthetic dark ocean clips, no API, no TTS
-UA = {"User-Agent": "title-to-video/2.0 (GitHub Actions; %s)" % os.environ.get("GITHUB_REPOSITORY", "local")}
+FAKE = os.environ.get("FAKE") == "1"  # offline test: no API, no TTS
+UA = {"User-Agent": "title-to-video/3.0 (GitHub Actions; %s)" % os.environ.get("GITHUB_REPOSITORY", "local")}
 
 MODELS = [
     m
@@ -41,14 +44,7 @@ ENGLISH_VOICES = [
     "en-GB-RyanNeural",
 ]
 
-FONT_BOLD_CANDIDATES = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-]
-FONT_REG_CANDIDATES = [
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-]
+MOTION_TEMPLATES = {"encounter_sonar", "scale_comparison", "xray_anatomy", "deep_dive", "ship_incident"}
 
 GRADES = {
     "abyss": "eq=contrast=1.14:brightness=-0.03:saturation=0.48,colorbalance=bs=0.14:bm=0.06:gs=0.03:rs=-0.05,vignette=PI/4.3",
@@ -57,25 +53,24 @@ GRADES = {
     "crimson_alert": "eq=contrast=1.18:brightness=-0.03:saturation=0.40,colorbalance=rs=0.10:rm=0.04:bs=0.04,vignette=PI/4.0",
 }
 
+BAD_TAGS = {
+    "cat", "kitten", "kitty", "dog", "puppy", "rooster", "chicken", "hen", "cock",
+    "bird", "owl", "duck", "goose", "farm", "cow", "horse", "sheep", "goat", "pig",
+    "rabbit", "bunny", "hamster", "monkey", "tiger", "lion", "bear", "elephant",
+    "flower", "rose", "garden", "food", "pizza", "coffee", "car", "traffic", "city",
+    "building", "office", "indoor", "room", "bedroom", "kitchen", "portrait", "selfie",
+    "girl", "boy", "woman", "man", "child", "baby", "wedding", "party", "dance",
+    "music", "guitar", "cartoon", "anime", "drawing", "logo", "icon", "text",
+}
+
 _fonts = {}
 rng = random.SystemRandom()
-
-
-def pick_font_path(candidates):
-    for p in candidates:
-        if os.path.exists(p):
-            return p
-    return None
-
-
-FONT_BOLD_PATH = pick_font_path(FONT_BOLD_CANDIDATES)
-FONT_REG_PATH = pick_font_path(FONT_REG_CANDIDATES)
 
 
 def font(n, bold=True):
     key = (n, bold)
     if key not in _fonts:
-        path = FONT_BOLD_PATH if bold else FONT_REG_PATH
+        path = ms.FONT_BOLD if bold else ms.FONT_REG
         try:
             _fonts[key] = ImageFont.truetype(path, n) if path else ImageFont.load_default(n)
         except OSError:
@@ -95,12 +90,12 @@ def scene_count_target(minutes):
     if minutes <= 1:
         return 5
     if minutes == 2:
-        return 7
+        return 6
     if minutes <= 5:
-        return min(10, minutes + 5)
+        return min(9, minutes + 4)
     if minutes <= 10:
-        return min(14, minutes + 4)
-    return min(18, minutes + 3)
+        return min(13, minutes + 3)
+    return min(16, minutes + 2)
 
 
 def pick_voice(old):
@@ -123,7 +118,7 @@ def extract_json(raw_text):
         raise
 
 
-def ask_gemini(prompt):
+def ask_gemini_parts(parts, temperature=0.95, timeout=180):
     last = ""
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -135,11 +130,11 @@ def ask_gemini(prompt):
                 r = requests.post(
                     f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                     headers={"x-goog-api-key": api_key},
-                    timeout=180,
+                    timeout=timeout,
                     json={
-                        "contents": [{"parts": [{"text": prompt}]}],
+                        "contents": [{"parts": parts}],
                         "generationConfig": {
-                            "temperature": 0.95,
+                            "temperature": temperature,
                             "responseMimeType": "application/json",
                         },
                     },
@@ -152,13 +147,9 @@ def ask_gemini(prompt):
 
             if r.ok:
                 try:
-                    parts = r.json()["candidates"][0]["content"]["parts"]
-                    text = "".join(p.get("text", "") for p in parts)
-                    data = extract_json(text)
-                    scenes = data.get("scenes") or []
-                    assert len(scenes) >= 3 and all((s.get("voiceover") or s.get("narration")) for s in scenes)
-                    print(f"  -> success with {model} ({len(scenes)} scenes)", flush=True)
-                    return data
+                    out_parts = r.json()["candidates"][0]["content"]["parts"]
+                    text = "".join(p.get("text", "") for p in out_parts)
+                    return extract_json(text)
                 except Exception as e:
                     last = f"{model}: bad reply ({e})"
                     print(f"  -> {last}", flush=True)
@@ -168,7 +159,7 @@ def ask_gemini(prompt):
                 if r.status_code in (400, 401, 403, 404):
                     break
             time.sleep(10 * (attempt + 1))
-    raise SystemExit("Script generation failed. " + last)
+    raise SystemExit("Gemini request failed. " + last)
 
 
 def build_prompt(old):
@@ -179,9 +170,9 @@ def build_prompt(old):
         f"- opening: {o.get('opening', '')}; headings: {o.get('headings', '')}"
         for o in old[-8:]
     )
-    return f"""[ DARK CINEMATIC DOCUMENTARY SCRIPT GENERATOR ]
+    return f"""[ DARK CINEMATIC 2D DOCUMENTARY SCRIPT & MOTION-GRAPHICS DIRECTOR ]
 
-Act as a master documentary writer, marine/science storyteller, and director inspired by dark, high-retention cinematic ocean documentaries like Depth Theory.
+Act as a documentary writer, marine/science storyteller, and motion-graphics director inspired by minimalist 2D flat-vector educational documentaries and dark ocean explainers.
 
 TOPIC: {TITLE}
 
@@ -192,35 +183,32 @@ VIDEO SETTINGS
 - No live-action presenter. No talking-head footage. No unnecessary background music. Use appropriate environmental sound effects.
 
 STORYTELLING RULES
-- Open Scene 1 with a gripping second-person hook ("Picture this...") placing the viewer directly in the moment based on a real encounter.
-- Build curiosity and suspense continuously. Every scene must flow naturally from the previous one.
-- Explain scale, biology/mechanics, real documented incidents, surprising twists, and realistic survival options/conclusions using short, punchy sentences.
-- Be factually accurate: never invent statistics, dates, or discoveries. Clearly flag uncertainty or hypothetical "what if" moments.
-- End with a memorable takeaway and a natural question/call-to-action for viewers.
+- Open Scene 1 with a gripping second-person hook ("Picture this...") placing the viewer right in the encounter.
+- Build curiosity and suspense continuously across short chapters: hook, scale comparison, biology/X-ray mechanics, real documented incidents, and survival/takeaway conclusion.
+- Keep sentences short, vivid, and scientifically accurate. Never invent stats, dates, or discoveries.
+- End with a memorable takeaway and natural question/CTA.
 
-VISUAL FOOTAGE RULES (REAL HD B-ROLL FROM PEXELS)
-- Do NOT generate SVG code or cartoons.
-- Instead, for EVERY scene give 2–3 concrete, filmable stock-footage search queries inside "pexels_queries" (2–5 plain English words each, describing real subjects Pexels actually films: e.g. ["sperm whale underwater", "scuba diver dark ocean", "deep sea bubbles", "stormy ocean waves night"]).
-- Mix "grade" across scenes for cinematic Depth-Theory pacing:
-  - "abyss" (dark muted navy-teal underwater mood)
-  - "mono_horror" (stark high-contrast black-and-white moments for eerie reveals)
-  - "deep_blue" (rich deep ocean cinematic blue)
-  - "crimson_alert" (dark tense contrast for danger/incidents)
-- Choose "overlay_style" sparingly for clean motion-graphics accents:
-  - "sonar" (subtle concentric sonar arcs for hunting/echolocation/detection)
-  - "depth_scale" (clean minimal vertical stat/depth indicator using "depth_label", e.g. "2,000 M" or "230 dB")
-  - "none" (clean full-frame footage)
-- Also create a punchy thumbnail hook in "thumbnail_hook" (2–4 ALL-CAPS words like "IT HEARS YOU.." or "DON'T DIVE DEEPER..") and put 1–2 words from it into "thumbnail_red_word" to highlight in crimson red.
+VISUAL MODE SELECTION (CRITICAL — NO BAD VISUALS!)
+For EVERY scene, choose the best "visual_mode":
+- If the topic involves whales, sperm whales, or deep-ocean encounters, PREFER our studio-grade 24fps 2D flat-vector animated motion-graphics templates:
+  1. "encounter_sonar" — dark teal underwater volumetric rays, scuba diver on left recoiling with rising air bubbles, massive dark-slate sperm whale gliding from right, glowing white & cyan concentric sonar waves + energy streaks, callout label (e.g. "230 DECIBELS")!
+  2. "scale_comparison" — side-by-side 2D flat-vector whale vs 1.8m diver with glowing cyan measurement ruler (set "callout_label" like "16 TO 20 METERS").
+  3. "xray_anatomy" — dark teal glowing cyan X-ray cutaway with animated scanline sweep and 3 anatomy callouts in "items": [{{"label": str, "note": str}}].
+  4. "deep_dive" — vertical diving whale descending into the midnight zone with scrolling depth meter (set "callout_label" like "2,000 METERS").
+  5. "ship_incident" — moody moonlit 1820 wooden whaling ship rocking on dark animated waves as a massive whale tail fluke rises (set "callout_label" like "NOVEMBER 1820").
+- Use "stock_video" ONLY when a scene specifically benefits from real HD ocean/storm/nature footage NOT covered by the 5 templates (give 2–3 SHORT concrete search terms in "pexels_queries", e.g. ["sperm whale", "stormy ocean waves", "scuba diver underwater"] — never generic phrases like "head close up" or "eye looking at camera").
+
+Vary "visual_mode" across scenes so consecutive scenes never repeat the same template!
 
 Variation code: {rng.getrandbits(40):x}.
-Earlier runs on this topic (use a fresh hook, angle, and footage queries):
+Earlier runs on this topic (use a fresh hook, wording, and visual sequence):
 {used or "none"}
 
 Return ONLY valid JSON matching this schema:
 {{
   "youtube_title": str,
-  "thumbnail_hook": str (2-4 uppercase words ending with ".."),
-  "thumbnail_red_word": str (1-2 words from thumbnail_hook),
+  "thumbnail_hook": str (2-4 uppercase words, e.g. "230 DECIBELS"),
+  "thumbnail_sub": str (short uppercase subtitle, e.g. "IT HEARS YOU.."),
   "main_concept": str,
   "opening_hook": str,
   "description": str,
@@ -230,16 +218,17 @@ Return ONLY valid JSON matching this schema:
     {{
       "scene_number": int,
       "timestamp": str (e.g. "0:00-0:15"),
-      "chapter_label": str (2-3 uppercase words, e.g. "THE ENCOUNTER"),
+      "chapter_label": str (2-3 uppercase words),
+      "visual_mode": "encounter_sonar|scale_comparison|xray_anatomy|deep_dive|ship_incident|stock_video",
       "voiceover": str (exact English narration, short gripping sentences, max 2 [pause]),
       "visual_description": str,
-      "animation": str,
+      "callout_label": str (short crisp metric/date label, e.g. "230 DECIBELS", "2,000 METERS", "NOVEMBER 1820"),
+      "sub_label": str (short uppercase descriptor under callout_label),
+      "on_screen_text": str (short punchy title, max 5 words),
+      "items": [{{"label": str, "note": str}}],
       "pexels_queries": [str, str],
       "grade": "abyss|mono_horror|deep_blue|crimson_alert",
-      "overlay_style": "none|sonar|depth_scale",
-      "depth_label": str (short metric like "2,000 M" or "230 dB", or empty string),
-      "on_screen_text": str (short punchy label/fact, max 6 words),
-      "sound_design": str (environmental SFX description, no unnecessary BGM),
+      "sound_design": str,
       "sfx_type": "underwater|sonar|wind|heartbeat|rumble|whoosh|rain|pulse|none"
     }}
   ]
@@ -249,43 +238,97 @@ Return ONLY valid JSON matching this schema:
 def fake_script():
     return {
         "youtube_title": TITLE,
-        "thumbnail_hook": "IT HEARS YOU..",
-        "thumbnail_red_word": "HEARS YOU..",
-        "main_concept": "Exploring the hidden scale, sound power, and eerie encounters of the deep ocean.",
-        "opening_hook": "Picture this. You float in ink-black water. Then a sound hits your chest.",
-        "description": "Offline Depth-Theory style documentary test render.",
-        "tags": ["ocean", "documentary", "deep sea", "science"],
-        "conclusion": "The deep ocean isn't hunting us—it's simply far larger than we imagine. Subscribe for more.",
+        "thumbnail_hook": "230 DECIBELS",
+        "thumbnail_sub": "IT HEARS YOU..",
+        "main_concept": "A 24fps minimalist 2D flat-vector deep-sea documentary exploring sperm whale sonar, scale, biology, and the 1820 Essex encounter.",
+        "opening_hook": "Picture this. You float in dark teal water. Then a soundwave hits your chest.",
+        "description": "Offline 2D flat-vector motion-graphics documentary test.",
+        "tags": ["sperm whale", "ocean documentary", "2d animation", "marine biology"],
+        "conclusion": "In the midnight zone, sound rules everything. Would you dare dive into the dark?",
         "scenes": [
             {
                 "scene_number": 1,
-                "timestamp": "0:00-0:10",
+                "timestamp": "0:00-0:12",
                 "chapter_label": "THE ENCOUNTER",
-                "voiceover": "Picture this. [pause] Total darkness beneath your fins. Then a low click vibrates right through your lungs.",
-                "visual_description": "Dark open ocean abyss with light shafts fading into ink-black depth.",
-                "animation": "Slow push into dark water with concentric sonar arcs.",
-                "pexels_queries": ["deep ocean underwater dark", "scuba diver abyss"],
+                "visual_mode": "encounter_sonar",
+                "voiceover": "Picture this. [pause] Dark teal water surrounds you. From the right, a massive shadow glides closer. Then the click hits.",
+                "visual_description": "Scuba diver floats left as sperm whale glides from right and emits 230 dB cyan sonar rings.",
+                "callout_label": "230 DECIBELS",
+                "sub_label": "ECHOLOCATION CLICK PEAK",
+                "on_screen_text": "230 Decibels Underwater",
+                "items": [],
+                "pexels_queries": ["sperm whale"],
                 "grade": "abyss",
-                "overlay_style": "sonar",
-                "depth_label": "1,000 M",
-                "on_screen_text": "Sound Travels 4x Faster Underwater",
-                "sound_design": "Deep underwater current with distant sonar pulse.",
+                "sound_design": "Deep underwater drone with sharp sonar click burst.",
                 "sfx_type": "sonar",
             },
             {
                 "scene_number": 2,
-                "timestamp": "0:10-0:20",
-                "chapter_label": "THE WEAPON",
-                "voiceover": "Nothing down here sees clearly. [pause] So the giants evolved sound loud enough to shake bone.",
-                "visual_description": "High-contrast monochrome underwater expanse with minimal depth scale.",
-                "animation": "Cut between dark ocean textures with monochrome horror grade.",
-                "pexels_queries": ["whale underwater ocean", "dark sea surface waves"],
-                "grade": "mono_horror",
-                "overlay_style": "depth_scale",
-                "depth_label": "230 dB",
-                "on_screen_text": "Loudest Animal On Earth",
-                "sound_design": "Low sub-bass rumble fading beneath narration.",
+                "timestamp": "0:12-0:24",
+                "chapter_label": "SCALE",
+                "visual_mode": "scale_comparison",
+                "voiceover": "Next to a human diver, [pause] a full-grown bull stretches up to twenty meters long.",
+                "visual_description": "Side-by-side 2D flat-vector whale vs 1.8m diver with cyan scale ruler.",
+                "callout_label": "16 TO 20 METERS",
+                "sub_label": "ADULT SPERM WHALE vs 1.8m DIVER",
+                "on_screen_text": "Built Like A Bus",
+                "items": [],
+                "pexels_queries": ["whale underwater"],
+                "grade": "deep_blue",
+                "sound_design": "Low underwater current.",
+                "sfx_type": "underwater",
+            },
+            {
+                "scene_number": 3,
+                "timestamp": "0:24-0:36",
+                "chapter_label": "ANATOMY // X-RAY",
+                "visual_mode": "xray_anatomy",
+                "voiceover": "Inside its square head sits the spermaceti organ. [pause] Behind it lies the largest brain ever known.",
+                "visual_description": "Glowing cyan X-ray cutaway with animated scanline sweep and anatomy callouts.",
+                "callout_label": "SPERMACETI ORGAN",
+                "sub_label": "BIOLOGICAL SONAR LENS",
+                "on_screen_text": "Inside The Giant",
+                "items": [
+                    {"label": "SPERMACETI ORGAN", "note": "Focuses 230 dB clicks"},
+                    {"label": "LARGEST BRAIN", "note": "Up to 8 kg mass"},
+                    {"label": "RIBCAGE & LUNGS", "note": "Folds under pressure"},
+                ],
+                "pexels_queries": ["whale anatomy"],
+                "grade": "abyss",
+                "sound_design": "Low rhythmic acoustic pulse.",
+                "sfx_type": "pulse",
+            },
+            {
+                "scene_number": 4,
+                "timestamp": "0:36-0:48",
+                "chapter_label": "1820 INCIDENT",
+                "visual_mode": "ship_incident",
+                "voiceover": "In November eighteen twenty, [pause] a bull sperm whale rammed and sank the whaling ship Essex.",
+                "visual_description": "Moonlit 1820 whaling ship rocking on dark waves as whale fluke towers beside it.",
+                "callout_label": "NOVEMBER 1820",
+                "sub_label": "THE WHALING SHIP ESSEX",
+                "on_screen_text": "The Essex Attack",
+                "items": [],
+                "pexels_queries": ["stormy ocean night"],
+                "grade": "crimson_alert",
+                "sound_design": "Low wind and deep rumble.",
                 "sfx_type": "rumble",
+            },
+            {
+                "scene_number": 5,
+                "timestamp": "0:48-1:00",
+                "chapter_label": "THE ABYSS",
+                "visual_mode": "deep_dive",
+                "voiceover": "Two thousand meters down, light disappears completely. [pause] Subscribe for more deep ocean mysteries.",
+                "visual_description": "Vertical diving sperm whale descending past a scrolling 2,000 M depth gauge.",
+                "callout_label": "2,000 METERS",
+                "sub_label": "THE MIDNIGHT ZONE",
+                "on_screen_text": "Into Crushing Dark",
+                "items": [],
+                "pexels_queries": ["deep ocean dark"],
+                "grade": "abyss",
+                "sound_design": "Slow fading heartbeat pulse.",
+                "sfx_type": "heartbeat",
             },
         ],
     }
@@ -294,8 +337,16 @@ def fake_script():
 def write_script(old):
     if FAKE:
         return fake_script()
-    return ask_gemini(build_prompt(old))
+    data = ask_gemini_parts([{"text": build_prompt(old)}], temperature=0.95, timeout=180)
+    scenes = data.get("scenes") or []
+    assert len(scenes) >= 3 and all((s.get("voiceover") or s.get("narration")) for s in scenes)
+    print(f"Script ready: {len(scenes)} scenes", flush=True)
+    return data
 
+
+# ---------------------------------------------------------------------------
+# Voiceover & environmental SFX
+# ---------------------------------------------------------------------------
 
 def clean_narration_for_display(text):
     return re.sub(r"\s*\[pause\]\s*", " ", str(text), flags=re.I).strip()
@@ -337,7 +388,7 @@ def generate_sfx_wav(sfx_type, dur, out_wav):
     if sfx == "underwater":
         filt = f"anoisesrc=color=brown:duration={d}:amplitude=0.14,lowpass=f=220,aecho=0.8:0.6:400:0.25"
     elif sfx == "sonar":
-        filt = f"aevalsrc=0.10*sin(2*PI*520*t)*exp(-4.5*mod(t\\,4.5))*gt(mod(t\\,4.5)\\,0.4):s=24000:d={d},lowpass=f=1200"
+        filt = f"aevalsrc=0.13*sin(2*PI*560*t)*exp(-4.2*mod(t\\,3.5))*gt(mod(t\\,3.5)\\,0.4):s=24000:d={d},lowpass=f=1400"
     elif sfx == "wind":
         filt = f"anoisesrc=color=pink:duration={d}:amplitude=0.08,bandpass=f=360:width_type=h:w=220"
     elif sfx == "rain":
@@ -345,11 +396,11 @@ def generate_sfx_wav(sfx_type, dur, out_wav):
     elif sfx == "heartbeat":
         filt = f"aevalsrc=0.18*sin(2*PI*58*t)*(exp(-18*mod(t\\,1.2))+0.65*exp(-18*mod(t+0.92\\,1.2))):s=24000:d={d},lowpass=f=140"
     elif sfx == "rumble":
-        filt = f"anoisesrc=color=brown:duration={d}:amplitude=0.17,lowpass=f=95"
+        filt = f"anoisesrc=color=brown:duration={d}:amplitude=0.16,lowpass=f=95"
     elif sfx == "whoosh":
         filt = f"anoisesrc=color=pink:duration={d}:amplitude=0.09,lowpass=f=480,afade=t=in:st=0:d=0.6,afade=t=out:st={max(0.2, dur - 0.8):.3f}:d=0.8"
     elif sfx == "pulse":
-        filt = f"aevalsrc=0.06*sin(2*PI*110*t)*(0.5+0.5*sin(2*PI*0.35*t)):s=24000:d={d},lowpass=f=320"
+        filt = f"aevalsrc=0.07*sin(2*PI*110*t)*(0.5+0.5*sin(2*PI*0.35*t)):s=24000:d={d},lowpass=f=340"
     else:
         return None
     try:
@@ -391,13 +442,13 @@ def speak(text, voice, rate, pitch, out_path, work_prefix):
     display_text = clean_narration_for_display(text)
     if FAKE:
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "5.5", out_path],
+            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "5.8", out_path],
             check=True,
         )
         words = display_text.split()
         caps = []
         chunk_count = max(1, math.ceil(len(words) / 7))
-        span = 5.0 / chunk_count
+        span = 5.3 / chunk_count
         for i in range(0, len(words), 7):
             idx = i // 7
             caps.append((idx * span + 0.15, (idx + 1) * span + 0.15, " ".join(words[i : i + 7])))
@@ -442,6 +493,10 @@ def speak(text, voice, rate, pitch, out_path, work_prefix):
     return caps
 
 
+# ---------------------------------------------------------------------------
+# Strictly tag-filtered + Gemini-Vision-verified Pixabay HD stock B-roll
+# ---------------------------------------------------------------------------
+
 def download_file(url, dest, timeout=60):
     try:
         with requests.get(url, headers=UA, stream=True, timeout=timeout) as r:
@@ -456,99 +511,17 @@ def download_file(url, dest, timeout=60):
         return False
 
 
-def pick_pexels_video_file(video_files):
-    landscape = [
-        vf for vf in video_files
-        if vf.get("file_type") == "video/mp4"
-        and vf.get("width", 0) >= vf.get("height", 0)
-        and vf.get("width", 0) >= 960
-    ]
-    if not landscape:
-        landscape = [vf for vf in video_files if vf.get("file_type") == "video/mp4" and vf.get("width", 0) >= 640]
-    if not landscape:
-        return None
-    # Prefer crisp 1280px–1920px HD without grabbing huge 4K files.
-    landscape.sort(key=lambda vf: (0 if 1200 <= vf.get("width", 0) <= 1920 else 1, abs(vf.get("width", 0) - 1280)))
-    return landscape[0].get("link")
-
-
-def fetch_pexels_media(queries, seen_ids, out_prefix, max_items=2):
-    """Fetch up to max_items real HD video clips (falling back to HD photos) from Pexels."""
-    if not PEXELS_API_KEY:
-        return [], []
-    headers = {"Authorization": PEXELS_API_KEY}
-    media, credits = [], []
-    used_here = set()
-
-    # Pass 1: real HD landscape video clips
-    for q in queries:
-        if len(media) >= max_items:
-            break
-        try:
-            r = requests.get(
-                "https://api.pexels.com/videos/search",
-                headers=headers,
-                timeout=25,
-                params={"query": q, "orientation": "landscape", "size": "medium", "per_page": 15},
-            )
-            videos = r.json().get("videos", []) if r.ok else []
-        except Exception:
-            videos = []
-        rng.shuffle(videos)
-        for v in videos:
-            vid = f"pv:{v.get('id')}"
-            if vid in seen_ids or vid in used_here or v.get("duration", 0) < 4:
-                continue
-            link = pick_pexels_video_file(v.get("video_files") or [])
-            if not link:
-                continue
-            dest = f"{out_prefix}_{len(media)}.mp4"
-            if download_file(link, dest, timeout=90):
-                used_here.add(vid)
-                seen_ids.add(vid)
-                author = (v.get("user") or {}).get("name", "Pexels creator")
-                media.append(("video", dest))
-                credits.append(f"Pexels Video: {author} ({v.get('url', '')})")
-                if len(media) >= max_items:
-                    break
-
-    # Pass 2: fill remaining slots with HD landscape Pexels photos
-    for q in queries:
-        if len(media) >= max_items:
-            break
-        try:
-            r = requests.get(
-                "https://api.pexels.com/v1/search",
-                headers=headers,
-                timeout=25,
-                params={"query": q, "orientation": "landscape", "size": "large", "per_page": 15},
-            )
-            photos = r.json().get("photos", []) if r.ok else []
-        except Exception:
-            photos = []
-        rng.shuffle(photos)
-        for ph in photos:
-            pid = f"pp:{ph.get('id')}"
-            if pid in seen_ids or pid in used_here or ph.get("width", 0) < 900:
-                continue
-            src = ph.get("src") or {}
-            link = src.get("large2x") or src.get("landscape") or src.get("large")
-            if not link:
-                continue
-            dest = f"{out_prefix}_{len(media)}.jpg"
-            if download_file(link, dest, timeout=60):
-                used_here.add(pid)
-                seen_ids.add(pid)
-                media.append(("photo", dest))
-                credits.append(f"Pexels Photo: {ph.get('photographer', 'Pexels creator')} ({ph.get('url', '')})")
-                if len(media) >= max_items:
-                    break
-
-    return media, credits
+def tags_look_relevant(tags_str, query):
+    tags_set = {w.strip().lower() for w in re.split(r"[,;\s]+", str(tags_str or "")) if w.strip()}
+    if not tags_set:
+        return False
+    if tags_set & BAD_TAGS:
+        return False
+    q_words = {w.lower() for w in re.findall(r"[a-zA-Z]{3,}", query) if w.lower() not in {"the", "and", "with", "into", "from", "dark", "deep", "close", "big", "giant", "massive", "under", "looking"}}
+    return bool(q_words & tags_set) if q_words else True
 
 
 def pick_pixabay_video_url(videos_dict):
-    """Pick best landscape HD MP4 (prefer 1280px–1920px)."""
     if not isinstance(videos_dict, dict):
         return None
     candidates = []
@@ -564,204 +537,102 @@ def pick_pixabay_video_url(videos_dict):
     return candidates[0][2]
 
 
-def fetch_pixabay_media(queries, seen_ids, out_prefix, max_items=2):
-    """Fetch up to max_items real HD landscape videos (falling back to HD photos) from Pixabay."""
+def vision_filter_candidates(scene, candidates):
+    """Build a numbered contact sheet of candidate thumbnails and ask Gemini Vision which ones genuinely fit."""
+    if not candidates or FAKE:
+        return []
+    thumbs = []
+    for idx, cand in enumerate(candidates[:6]):
+        turl = cand.get("thumb")
+        if not turl:
+            continue
+        try:
+            raw = requests.get(turl, headers=UA, timeout=20).content
+            im = ImageOps.fit(Image.open(io.BytesIO(raw)).convert("RGB"), (320, 180))
+            thumbs.append((idx, im))
+        except Exception:
+            continue
+    if not thumbs:
+        return []
+    cols = 3
+    rows = math.ceil(len(thumbs) / cols)
+    sheet = Image.new("RGB", (cols * 320, rows * 180), (10, 16, 24))
+    d = ImageDraw.Draw(sheet)
+    for pos, (orig_idx, im) in enumerate(thumbs):
+        x, y = (pos % cols) * 320, (pos // cols) * 180
+        sheet.paste(im, (x, y))
+        d.rectangle((x + 6, y + 6, x + 46, y + 40), fill=(0, 0, 0))
+        d.text((x + 26, y + 23), str(orig_idx), font=font(24), fill=(56, 232, 255), anchor="mm")
+    buf = io.BytesIO()
+    sheet.save(buf, format="JPEG", quality=82)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    prompt = (
+        f"You are a strict documentary film editor checking stock footage thumbnails.\n"
+        f"Scene narration: {scene.get('voiceover', '')}\n"
+        f"Target visual: {scene.get('visual_description', '')}\n"
+        f"Inspect the numbered tiles in this image. Return ONLY valid JSON: {{\"good\": [int, ...]}} "
+        f"listing ONLY tile numbers that genuinely depict the ocean/marine/ship/nature subject matching the scene. "
+        f"REJECT cats, birds, roosters, pets, land animals, cars, buildings, cartoons, or text overlays."
+    )
+    try:
+        res = ask_gemini_parts(
+            [{"text": prompt}, {"inlineData": {"mimeType": "image/jpeg", "data": b64}}],
+            temperature=0.1,
+            timeout=45,
+        )
+        good = [int(i) for i in (res.get("good") or []) if isinstance(i, (int, float)) and 0 <= int(i) < len(candidates)]
+        return [candidates[i] for i in good]
+    except Exception:
+        return []
+
+
+def fetch_verified_pixabay(scene, queries, seen_ids, out_prefix, max_items=2):
     if not PIXABAY_API_KEY:
         return [], []
-    media, credits = [], []
-    used_here = set()
+    candidates = []
+    seen_local = set()
 
-    # Pass 1: real HD landscape video clips
     for q in queries:
-        if len(media) >= max_items:
-            break
         try:
             r = requests.get(
                 "https://pixabay.com/api/videos/",
                 headers=UA,
-                timeout=25,
-                params={"key": PIXABAY_API_KEY, "q": q, "per_page": 15, "safesearch": "true"},
+                timeout=20,
+                params={"key": PIXABAY_API_KEY, "q": q, "per_page": 12, "safesearch": "true"},
             )
             hits = r.json().get("hits", []) if r.ok else []
         except Exception:
             hits = []
-        rng.shuffle(hits)
         for v in hits:
             vid = f"pbv:{v.get('id')}"
-            if vid in seen_ids or vid in used_here or v.get("duration", 0) < 4:
+            if vid in seen_ids or vid in seen_local or v.get("duration", 0) < 4:
+                continue
+            if not tags_look_relevant(v.get("tags", ""), q):
                 continue
             link = pick_pixabay_video_url(v.get("videos"))
-            if not link:
-                continue
-            dest = f"{out_prefix}_pb_{len(media)}.mp4"
-            if download_file(link, dest, timeout=90):
-                used_here.add(vid)
-                seen_ids.add(vid)
-                media.append(("video", dest))
-                credits.append(f"Pixabay Video: {v.get('user', 'Pixabay creator')} ({v.get('pageURL', '')})")
-                if len(media) >= max_items:
-                    break
+            vids = v.get("videos") or {}
+            thumb = (vids.get("tiny") or {}).get("thumbnail") or (vids.get("small") or {}).get("thumbnail") or (vids.get("medium") or {}).get("thumbnail")
+            if link and thumb:
+                seen_local.add(vid)
+                candidates.append({"id": vid, "type": "video", "url": link, "thumb": thumb, "credit": f"Pixabay Video: {v.get('user', 'creator')} ({v.get('pageURL', '')})"})
 
-    # Pass 2: fill remaining slots with horizontal HD photos
-    for q in queries:
-        if len(media) >= max_items:
-            break
-        try:
-            r = requests.get(
-                "https://pixabay.com/api/",
-                headers=UA,
-                timeout=25,
-                params={
-                    "key": PIXABAY_API_KEY,
-                    "q": q,
-                    "image_type": "photo",
-                    "orientation": "horizontal",
-                    "min_width": 900,
-                    "per_page": 15,
-                    "safesearch": "true",
-                },
-            )
-            hits = r.json().get("hits", []) if r.ok else []
-        except Exception:
-            hits = []
-        rng.shuffle(hits)
-        for ph in hits:
-            pid = f"pbp:{ph.get('id')}"
-            if pid in seen_ids or pid in used_here:
-                continue
-            link = ph.get("largeImageURL") or ph.get("webformatURL")
-            if not link:
-                continue
-            dest = f"{out_prefix}_pb_{len(media)}.jpg"
-            if download_file(link, dest, timeout=60):
-                used_here.add(pid)
-                seen_ids.add(pid)
-                media.append(("photo", dest))
-                credits.append(f"Pixabay Photo: {ph.get('user', 'Pixabay creator')} ({ph.get('pageURL', '')})")
-                if len(media) >= max_items:
-                    break
+    if not candidates:
+        return [], []
 
-    return media, credits
-
-
-def fetch_wikimedia_fallback(queries, seen_ids, out_prefix, max_items=2):
-    """Fallback real photography from Wikimedia Commons when Pexels key is unset or finds nothing."""
+    verified = vision_filter_candidates(scene, candidates)
     media, credits = [], []
-    for q in queries:
-        if len(media) >= max_items:
-            break
-        try:
-            r = requests.get(
-                "https://commons.wikimedia.org/w/api.php",
-                headers=UA,
-                timeout=25,
-                params={
-                    "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6,
-                    "gsrsearch": f"{q} filetype:bitmap", "gsrlimit": 15, "prop": "imageinfo",
-                    "iiprop": "url|extmetadata|size", "iiurlwidth": 1600,
-                },
-            )
-            pages = list(r.json().get("query", {}).get("pages", {}).values())
-        except Exception:
-            pages = []
-        rng.shuffle(pages)
-        for p in pages:
-            title = p.get("title", "")
-            wid = f"wm:{title}"
-            if wid in seen_ids:
-                continue
-            info = (p.get("imageinfo") or [{}])[0]
-            meta = info.get("extmetadata") or {}
-            lic = meta.get("LicenseShortName", {}).get("value", "")
-            if info.get("width", 0) < 900:
-                continue
-            if not re.match(r"(CC0|CC BY|Public domain)", lic, re.I) or re.search(r"\bN[CD]\b", lic):
-                continue
-            url = info.get("thumburl") or info.get("url")
-            if not url:
-                continue
-            dest = f"{out_prefix}_wm_{len(media)}.jpg"
-            try:
-                raw = requests.get(url, headers=UA, timeout=45).content
-                img = Image.open(io.BytesIO(raw)).convert("RGB")
-                img.save(dest, quality=92)
-            except Exception:
-                continue
-            seen_ids.add(wid)
-            artist = re.sub("<[^>]+>", "", meta.get("Artist", {}).get("value", "unknown")).strip()
-            media.append(("photo", dest))
-            credits.append(f"Wikimedia: {title[5:]} by {artist} ({lic}) {info.get('descriptionurl', '')}")
-            if len(media) >= max_items:
-                break
+    for c in verified[:max_items]:
+        dest = f"{out_prefix}_{len(media)}.mp4"
+        if download_file(c["url"], dest, timeout=90):
+            seen_ids.add(c["id"])
+            media.append((c["type"], dest))
+            credits.append(c["credit"])
     return media, credits
 
 
-def make_fake_media(out_prefix, idx):
-    """Synthesize dark atmospheric ocean-like clips for offline testing."""
-    colors = [("0x041424", "0x0a3048"), ("0x07121e", "0x132a3e")]
-    c1, c2 = colors[idx % len(colors)]
-    dest = f"{out_prefix}_fake.mp4"
-    subprocess.run(
-        [
-            "ffmpeg", "-v", "error", "-y",
-            "-f", "lavfi", "-i", f"color=c={c1}:s={W}x{H}:r={FPS}:d=7",
-            "-f", "lavfi", "-i", f"color=c={c2}:s={W}x{H}:r={FPS}:d=7",
-            "-filter_complex",
-            "[0:v][1:v]blend=all_expr='A*(0.4+0.35*sin(Y/120+T*0.8))+B*(0.6-0.35*sin(Y/120+T*0.8))',noise=alls=8:allf=t[v]",
-            "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", dest,
-        ],
-        check=True,
-    )
-    return [("video", dest)], ["Offline synthetic clip"]
-
-
-def build_scene_hud_png(scene, start_clock, out_png):
-    """Transparent RGBA HUD overlay (sleek top-left badge + optional subtle sonar arcs or depth scale + marine snow)."""
-    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img, "RGBA")
-    style = (scene.get("overlay_style") or "none").lower()
-    grade = (scene.get("grade") or "abyss").lower()
-    accent = (230, 57, 70) if grade == "crimson_alert" else (180, 224, 240)
-
-    # Subtle static marine snow dust specks (blended softly over footage)
-    r = random.Random(int(scene.get("scene_number") or 1) * 131 + 7)
-    for _ in range(38):
-        x, y = r.uniform(0, W), r.uniform(0, H)
-        rad = r.uniform(1.0, 2.6)
-        al = r.randint(25, 78)
-        d.ellipse((x - rad, y - rad, x + rad, y + rad), fill=(235, 245, 255, al))
-
-    # Minimalist sonar arcs (right-center/subtle)
-    if style == "sonar":
-        cx, cy = int(W * 0.22), int(H * 0.56)
-        for rad, al in ((90, 62), (160, 48), (235, 36), (315, 24)):
-            d.arc((cx - rad, cy - rad, cx + rad, cy + rad), start=300, end=60, fill=(220, 238, 248, al), width=2)
-
-    # Minimalist depth/metric vertical ruler on right side
-    elif style == "depth_scale":
-        rx = W - 64
-        d.line((rx, 150, rx, 510), fill=(220, 236, 246, 85), width=2)
-        for yy in range(150, 511, 45):
-            tl = 16 if (yy - 150) % 90 == 0 else 8
-            d.line((rx - tl, yy, rx, yy), fill=(220, 236, 246, 105), width=2)
-        dl = str(scene.get("depth_label") or "").strip()
-        if dl:
-            d.rounded_rectangle((rx - 140, 314, rx - 22, 348), radius=6, fill=(4, 10, 18, 175), outline=accent + (170,), width=1)
-            d.text((rx - 81, 331), dl[:12], font=font(17), fill=(245, 248, 252, 235), anchor="mm")
-
-    # Top-left minimal chapter badge
-    mm = int(start_clock // 60)
-    ss = int(start_clock % 60)
-    ch = (scene.get("chapter_label") or f"SCENE {scene.get('scene_number', 1)}").upper()[:24]
-    badge = f"{mm}:{ss:02d}  •  {ch}"
-    bw = max(165, len(badge) * 10 + 36)
-    d.rounded_rectangle((46, 32, 46 + bw, 62), radius=15, fill=(6, 10, 16, 185), outline=(225, 235, 245, 85), width=1)
-    d.ellipse((59, 43, 67, 51), fill=accent + (235,))
-    d.text((76, 47), badge, font=font(14), fill=(238, 244, 248, 235), anchor="lm")
-
-    img.save(out_png)
-    return out_png
-
+# ---------------------------------------------------------------------------
+# ASS subtitles (strictly NON-OVERLAPPING) + HUD + composite
+# ---------------------------------------------------------------------------
 
 def ass_time(sec):
     sec = max(0.0, sec)
@@ -775,8 +646,7 @@ def ass_escape(text):
     return str(text).replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", "\\N")
 
 
-def write_scene_ass(scene, caps, dur, out_ass):
-    """Crisp cinema-grade ASS captions + subtle kinetic top-left on-screen text."""
+def write_scene_ass(scene, caps, dur, out_ass, include_title=True):
     lines = [
         "[Script Info]",
         "ScriptType: v4.00+",
@@ -786,181 +656,59 @@ def write_scene_ass(scene, caps, dur, out_ass):
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        "Style: Sub,DejaVu Sans,31,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,0.4,0,1,2.8,1.2,2,90,90,42,1",
-        "Style: Title,DejaVu Sans,34,&H00F8FAFC,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0.8,0,1,2.4,1.6,7,48,48,74,1",
+        "Style: Sub,DejaVu Sans,30,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,0.3,0,1,2.6,1.2,2,90,90,38,1",
+        "Style: Title,DejaVu Sans,30,&H00F8FAFC,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0.8,0,1,2.2,1.4,7,46,46,72,1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
     on_text = str(scene.get("on_screen_text") or "").strip()
-    if on_text:
-        end_t = min(dur - 0.3, max(3.6, dur * 0.65))
-        lines.append(f"Dialogue: 1,{ass_time(0.25)},{ass_time(end_t)},Title,,0,0,0,,{{\\fad(450,550)}}{ass_escape(on_text)}")
-    for s, e, txt in caps:
-        lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e + 0.25)},Sub,,0,0,0,,{{\\fad(80,100)}}{ass_escape(txt)}")
+    if include_title and on_text:
+        end_t = min(dur - 0.35, max(3.6, dur * 0.65))
+        lines.append(f"Dialogue: 1,{ass_time(0.25)},{ass_time(end_t)},Title,,0,0,0,,{{\\fad(400,500)}}{ass_escape(on_text)}")
+    # Clamp every caption strictly before the next caption starts (zero overlap!).
+    for idx, (s, e, txt) in enumerate(caps):
+        nxt = caps[idx + 1][0] if idx + 1 < len(caps) else dur
+        end_t = min(e + 0.16, nxt - 0.05, dur - 0.15)
+        if end_t > s + 0.06:
+            lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(end_t)},Sub,,0,0,0,,{{\\fad(50,70)}}{ass_escape(txt)}")
     with open(out_ass, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     return out_ass
 
 
-def render_subshot(item_type, path, shot_dur, grade_filter, zoom_in, out_mp4):
-    """Normalize a single Pexels video clip or photo into 1280x720@24fps with Depth-Theory grading."""
-    frames = max(int(round(shot_dur * FPS)), FPS)
-    if item_type == "video":
-        vf = (
-            f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},"
-            f"setsar=1,{grade_filter},format=yuv420p"
-        )
-        cmd = [
-            "ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", path,
-            "-t", f"{shot_dur:.3f}", "-vf", vf, "-an",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", out_mp4,
-        ]
-    else:
-        zexpr = (
-            f"min(1.0+0.0009*on\\,1.14)"
-            if zoom_in
-            else f"max(1.14-0.0009*on\\,1.0)"
-        )
-        vf = (
-            f"scale=1600:-1,zoompan=z='{zexpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-            f"d={frames}:s={W}x{H}:fps={FPS},setsar=1,{grade_filter},format=yuv420p"
-        )
-        cmd = [
-            "ffmpeg", "-v", "error", "-y", "-i", path,
-            "-t", f"{shot_dur:.3f}", "-vf", vf, "-an",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", out_mp4,
-        ]
-    subprocess.run(cmd, check=True)
-    return out_mp4
+def build_badge_png(scene, start_clock, out_png):
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img, "RGBA")
+    mm, ss = int(start_clock // 60), int(start_clock % 60)
+    ch = (scene.get("chapter_label") or f"SCENE {scene.get('scene_number', 1)}").upper()[:24]
+    badge = f"{mm}:{ss:02d}  •  {ch}"
+    bw = max(165, len(badge) * 10 + 36)
+    d.rounded_rectangle((44, 28, 44 + bw, 58), radius=15, fill=(4, 14, 22, 185), outline=(94, 220, 240, 120), width=1)
+    d.ellipse((57, 39, 65, 47), fill=(56, 232, 255, 240))
+    d.text((74, 43), badge, font=font(14), fill=(236, 248, 252, 240), anchor="lm")
+    img.save(out_png)
+    return out_png
 
 
-def render_scene_visuals(i, scene, media, exact_dur, grade_key):
-    """Build scene base video from 1 or 2 real HD shots with smooth crossfade."""
-    grade_filter = GRADES.get(grade_key, GRADES["abyss"])
-    if not media:
-        # Solid deep abyss fallback if all APIs are unreachable.
-        out = f"work/{i}_base.mp4"
-        subprocess.run(
-            [
-                "ffmpeg", "-v", "error", "-y", "-f", "lavfi",
-                "-i", f"color=c=0x050e18:s={W}x{H}:r={FPS}:d={exact_dur:.3f}",
-                "-vf", f"noise=alls=6:allf=t,{grade_filter},format=yuv420p",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", out,
-            ],
-            check=True,
-        )
-        return out
-
-    if len(media) >= 2 and exact_dur >= 6.0:
-        fade = 0.45
-        d1 = exact_dur * 0.5 + fade * 0.5
-        d2 = exact_dur * 0.5 + fade * 0.5
-        s1 = render_subshot(media[0][0], media[0][1], d1, grade_filter, True, f"work/{i}_s1.mp4")
-        s2 = render_subshot(media[1][0], media[1][1], d2, grade_filter, False, f"work/{i}_s2.mp4")
-        out = f"work/{i}_base.mp4"
-        offset = max(0.2, d1 - fade)
-        subprocess.run(
-            [
-                "ffmpeg", "-v", "error", "-y", "-i", s1, "-i", s2,
-                "-filter_complex", f"[0:v][1:v]xfade=transition=fade:duration={fade:.2f}:offset={offset:.3f},format=yuv420p[v]",
-                "-map", "[v]", "-t", f"{exact_dur:.3f}",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", out,
-            ],
-            check=True,
-        )
-        return out
-
-    return render_subshot(media[0][0], media[0][1], exact_dur, grade_filter, i % 2 == 0, f"work/{i}_base.mp4")
+def render_thumbnail(script):
+    """Render crisp viral 16:9 thumbnail from our signature 2D vector encounter_sonar blast frame."""
+    scene = {
+        "scene_number": 1,
+        "callout_label": script.get("thumbnail_hook") or "230 DECIBELS",
+        "sub_label": script.get("thumbnail_sub") or "IT HEARS YOU..",
+    }
+    fn = ms.make_scene_renderer("encounter_sonar", scene)
+    frame = fn(3.7, 9.0)
+    frame.save("output/thumbnail.jpg", quality=93)
 
 
-def render_thumbnail(script, base_mp4):
-    """Depth-Theory signature thumbnail: stark monochrome contrast + marine snow + bold white & crimson hook + curved red arrow."""
-    raw_jpg = "work/thumb_raw.jpg"
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-ss", "1.5", "-i", base_mp4, "-frames:v", "1", raw_jpg],
-        check=True,
-    )
-    img = ImageOps.fit(Image.open(raw_jpg).convert("RGB"), (W, H))
-    gray = ImageOps.grayscale(img)
-    gray = ImageOps.autocontrast(gray, cutoff=1)
-    gray = ImageEnhance.Contrast(gray).enhance(1.32)
-    gray = ImageEnhance.Brightness(gray).enhance(0.92)
-    gray = gray.filter(ImageFilter.UnsharpMask(radius=1.8, percent=110, threshold=4))
-    frame = gray.convert("RGBA")
-
-    # Dark dramatic vignette + subtle marine snow + sonar arc
-    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(ov, "RGBA")
-    for yy in range(210):
-        al = int(205 * (1 - yy / 210))
-        d.line((0, yy, W, yy), fill=(0, 0, 0, al))
-    r = random.Random(42)
-    for _ in range(95):
-        x, y = r.uniform(0, W), r.uniform(0, H)
-        rad = r.uniform(1.0, 2.8)
-        d.ellipse((x - rad, y - rad, x + rad, y + rad), fill=(255, 255, 255, r.randint(30, 115)))
-    for rad, al in ((130, 75), (210, 58), (290, 42)):
-        d.arc((220 - rad, 520 - rad, 220 + rad, 520 + rad), start=300, end=50, fill=(235, 240, 245, al), width=3)
-
-    # Bold curved crimson arrow pointing toward lower-left diver/subject focal zone
-    pts = []
-    for k in range(30):
-        u = k / 29.0
-        # Quadratic bezier from (430, 175) -> ctrl (235, 245) -> (185, 455)
-        bx = (1 - u) ** 2 * 430 + 2 * (1 - u) * u * 235 + u ** 2 * 185
-        by = (1 - u) ** 2 * 175 + 2 * (1 - u) * u * 245 + u ** 2 * 455
-        pts.append((bx, by))
-    d.line(pts, fill=(230, 45, 58, 250), width=11, joint="curve")
-    ex, ey = pts[-1]
-    d.polygon([(ex, ey + 14), (ex - 22, ey - 22), (ex + 22, ey - 16)], fill=(230, 45, 58, 255))
-
-    # Bold ALL-CAPS top hook with crimson red highlight word(s)
-    hook = (script.get("thumbnail_hook") or "DON'T DIVE DEEPER..").upper().strip()
-    red_part = (script.get("thumbnail_red_word") or "").upper().strip()
-    f_hook = font(84)
-    total_w = d.textlength(hook, font=f_hook)
-    if total_w > W - 96:
-        f_hook = font(66)
-        total_w = d.textlength(hook, font=f_hook)
-    x_cur = (W - total_w) / 2
-    y_pos = 34
-    if red_part and red_part in hook:
-        before, _, after = hook.partition(red_part)
-        for seg, col in ((before, (255, 255, 255, 255)), (red_part, (238, 46, 62, 255)), (after, (255, 255, 255, 255))):
-            if seg:
-                d.text((x_cur, y_pos), seg, font=f_hook, fill=col, stroke_width=6, stroke_fill=(0, 0, 0, 255))
-                x_cur += d.textlength(seg, font=f_hook)
-    else:
-        d.text((W // 2, y_pos), hook, font=f_hook, fill=(255, 255, 255, 255), anchor="ma", stroke_width=6, stroke_fill=(0, 0, 0, 255))
-
-    final = Image.alpha_composite(frame, ov).convert("RGB")
-    final.save("output/thumbnail.jpg", quality=93)
+def fallback_template_for_scene(i):
+    order = ["encounter_sonar", "scale_comparison", "xray_anatomy", "ship_incident", "deep_dive"]
+    return order[i % len(order)]
 
 
 def render_scene(i, scene, start_clock, seen_ids, voice, rate, pitch):
-    queries = scene.get("pexels_queries") or [TITLE]
-    if isinstance(queries, str):
-        queries = [queries]
-    queries = [str(q).strip() for q in queries if str(q).strip()] or [TITLE]
-
-    if FAKE:
-        media, credits = make_fake_media(f"work/{i}", i)
-    else:
-        media, credits = [], []
-        if PIXABAY_API_KEY:
-            pb_media, pb_credits = fetch_pixabay_media(queries, seen_ids, f"work/{i}_pb", max_items=2)
-            media += pb_media
-            credits += pb_credits
-        if len(media) < 2 and PEXELS_API_KEY:
-            px_media, px_credits = fetch_pexels_media(queries, seen_ids, f"work/{i}_px", max_items=2 - len(media))
-            media += px_media
-            credits += px_credits
-        if len(media) < 1:
-            wm_media, wm_credits = fetch_wikimedia_fallback(queries, seen_ids, f"work/{i}_wm", max_items=2)
-            media += wm_media
-            credits += wm_credits
-
     voiceover_text = scene.get("voiceover") or scene.get("narration") or ""
     voice_mp3 = f"work/{i}_vo.mp3"
     caps = speak(voiceover_text, voice, rate, pitch, voice_mp3, f"work/{i}")
@@ -968,24 +716,56 @@ def render_scene(i, scene, start_clock, seen_ids, voice, rate, pitch):
     frames = max(int(round(dur * FPS)), FPS)
     exact_dur = frames / FPS
 
-    grade_key = (scene.get("grade") or "abyss").lower()
-    base_mp4 = render_scene_visuals(i, scene, media, exact_dur, grade_key)
-    hud_png = build_scene_hud_png(scene, start_clock, f"work/{i}_hud.png")
-    ass_path = write_scene_ass(scene, caps, exact_dur, f"work/{i}.ass")
+    requested_mode = (scene.get("visual_mode") or "").lower().strip()
+    credits = []
+    used_mode = ""
+    base_mp4 = f"work/{i}_base.mp4"
+
+    if requested_mode == "stock_video" and not FAKE and PIXABAY_API_KEY:
+        queries = scene.get("pexels_queries") or []
+        if isinstance(queries, str):
+            queries = [queries]
+        queries = [str(q).strip() for q in queries if str(q).strip()]
+        media, credits = fetch_verified_pixabay(scene, queries, seen_ids, f"work/{i}_pb", max_items=2)
+        if media:
+            grade_filter = GRADES.get((scene.get("grade") or "abyss").lower(), GRADES["abyss"])
+            if len(media) >= 2 and exact_dur >= 6.0:
+                fade = 0.45
+                d1 = exact_dur * 0.5 + fade * 0.5
+                s_paths = []
+                for idx, (_, mpath) in enumerate(media[:2]):
+                    sp = f"work/{i}_sub_{idx}.mp4"
+                    vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},setsar=1,{grade_filter},format=yuv420p"
+                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", mpath, "-t", f"{d1:.3f}", "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", sp], check=True)
+                    s_paths.append(sp)
+                offset = max(0.2, d1 - fade)
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", s_paths[0], "-i", s_paths[1], "-filter_complex", f"[0:v][1:v]xfade=transition=fade:duration={fade:.2f}:offset={offset:.3f},format=yuv420p[v]", "-map", "[v]", "-t", f"{exact_dur:.3f}", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", base_mp4], check=True)
+            else:
+                vf = f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},setsar=1,{grade_filter},format=yuv420p"
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", media[0][1], "-t", f"{exact_dur:.3f}", "-vf", vf, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", base_mp4], check=True)
+            used_mode = f"stock_verified({len(media)})"
+
+    if not used_mode:
+        tpl = requested_mode if requested_mode in MOTION_TEMPLATES else fallback_template_for_scene(i)
+        ms.render_motion_scene(tpl, scene, exact_dur, base_mp4)
+        used_mode = f"motion:{tpl}"
+
+    badge_png = build_badge_png(scene, start_clock, f"work/{i}_badge.png")
+    include_title = used_mode.startswith("stock_verified")
+    ass_path = write_scene_ass(scene, caps, exact_dur, f"work/{i}.ass", include_title=include_title)
     sfx_wav = generate_sfx_wav(scene.get("sfx_type", "none"), exact_dur, f"work/{i}_sfx.wav")
 
     fade_out_st = max(0.2, exact_dur - 0.35)
-    bar_col = "0xe63946" if grade_key == "crimson_alert" else "0x5ec6e0"
     esc_ass = ass_path.replace("\\", "/").replace(":", "\\:")
     vchain = (
         f"[0:v][1:v]overlay=0:0,"
-        f"drawbox=x=0:y={H - 4}:w='iw*min(1,t/{exact_dur:.3f})':h=4:color={bar_col}@0.95:t=fill,"
+        f"drawbox=x=0:y={H - 4}:w='iw*min(1,t/{exact_dur:.3f})':h=4:color=0x38e8ff@0.95:t=fill,"
         f"ass='{esc_ass}',"
         f"fade=t=in:st=0:d=0.35,fade=t=out:st={fade_out_st:.3f}:d=0.35,format=yuv420p[vout]"
     )
 
     out_mp4 = f"work/{i}.mp4"
-    cmd = ["ffmpeg", "-v", "error", "-y", "-i", base_mp4, "-i", hud_png, "-i", voice_mp3]
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", base_mp4, "-i", badge_png, "-i", voice_mp3]
     if sfx_wav:
         cmd += [
             "-i", sfx_wav,
@@ -997,14 +777,13 @@ def render_scene(i, scene, start_clock, seen_ids, voice, rate, pitch):
         cmd += ["-filter_complex", f"{vchain};[2:a]apad[aout]", "-map", "[vout]", "-map", "[aout]"]
     cmd += [
         "-t", f"{exact_dur:.3f}",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-ar", "44100", "-ac", "2",
         out_mp4,
     ]
     subprocess.run(cmd, check=True)
-    src_summary = "+".join(m[0] for m in media) if media else "abyss-fallback"
-    print(f"scene {i + 1} [{src_summary} | grade={grade_key} | sfx={scene.get('sfx_type', 'none')}] done ({exact_dur:.1f}s)", flush=True)
-    return exact_dur, credits, base_mp4
+    print(f"scene {i + 1} [{used_mode} | sfx={scene.get('sfx_type', 'none')}] done ({exact_dur:.1f}s)", flush=True)
+    return exact_dur, credits
 
 
 def format_youtube_txt(script, chapters, credits, clock):
@@ -1015,24 +794,21 @@ def format_youtube_txt(script, chapters, credits, clock):
         scene_blocks.append(
             "\n".join(
                 [
-                    f"### SCENE {num} ({ts}) — {s.get('chapter_label', '')}",
+                    f"### SCENE {num} ({ts}) — {s.get('chapter_label', '')} [{s.get('visual_mode', '')}]",
                     f"VOICEOVER:\n{s.get('voiceover') or s.get('narration') or ''}",
                     f"VISUAL DESCRIPTION:\n{s.get('visual_description', '')}",
-                    f"PEXELS QUERIES: {', '.join(s.get('pexels_queries') or [])}",
-                    f"GRADE / OVERLAY: {s.get('grade', 'abyss')} / {s.get('overlay_style', 'none')}",
-                    f"ON-SCREEN TEXT:\n{s.get('on_screen_text', '')}",
+                    f"CALLOUT: {s.get('callout_label', '')} | {s.get('sub_label', '')}",
                     f"SOUND DESIGN:\n{s.get('sound_design', '')} [sfx: {s.get('sfx_type', 'none')}]",
                 ]
             )
         )
     return (
         f"1. DOCUMENTARY TITLE\n{script.get('youtube_title', TITLE)}\n\n"
-        f"THUMBNAIL HOOK\n{script.get('thumbnail_hook', '')} (red: {script.get('thumbnail_red_word', '')})\n\n"
         f"2. MAIN CONCEPT\n{script.get('main_concept', '')}\n\n"
         f"3. OPENING HOOK\n{script.get('opening_hook', '')}\n\n"
         f"YOUTUBE DESCRIPTION\n{script.get('description', '')}\n\n"
         f"CHAPTERS (Total: {int(clock // 60)}:{int(clock % 60):02d})\n" + "\n".join(chapters) + "\n\n"
-        f"FOOTAGE CREDITS\n" + ("\n".join(credits) or "none") + "\n\n"
+        f"FOOTAGE CREDITS\n" + ("\n".join(credits) or "2D flat-vector motion graphics rendered in-house (no third-party clips used).") + "\n\n"
         f"SCENE-BY-SCENE SCRIPT\n\n" + "\n\n".join(scene_blocks) + "\n\n"
         f"FINAL CONCLUSION\n{script.get('conclusion', '')}\n\n"
         f"TAGS\n" + ", ".join(script.get("tags", [])) + "\n"
@@ -1044,8 +820,6 @@ def main():
         raise SystemExit("TITLE is empty")
     os.makedirs("work", exist_ok=True)
     os.makedirs("output", exist_ok=True)
-    if not FAKE and not PIXABAY_API_KEY and not PEXELS_API_KEY:
-        print("WARNING: Neither PIXABAY_API_KEY nor PEXELS_API_KEY is set — falling back to Wikimedia Commons photos. Add free PIXABAY_API_KEY secret for real HD B-roll video!", flush=True)
 
     history = load_history()
     key = hashlib.sha1(" ".join(TITLE.lower().split()).encode()).hexdigest()[:12]
@@ -1063,19 +837,15 @@ def main():
 
     chapters, credits, clock = [], [], 0.0
     scenes = script["scenes"]
-    thumb_base = None
     for i, scene in enumerate(scenes):
         ts = f"{int(clock // 60)}:{int(clock % 60):02d}"
         lbl = (scene.get("chapter_label") or f"Scene {i + 1}").strip()
         chapters.append(f"{ts} {lbl}")
-        elapsed, scene_credits, base_mp4 = render_scene(i, scene, clock, seen_ids, voice, rate, pitch)
-        if i == 0:
-            thumb_base = base_mp4
+        elapsed, scene_credits = render_scene(i, scene, clock, seen_ids, voice, rate, pitch)
         credits += scene_credits
         clock += elapsed
 
-    if thumb_base:
-        render_thumbnail(script, thumb_base)
+    render_thumbnail(script)
 
     with open("work/list.txt", "w", encoding="utf-8") as f:
         f.writelines(f"file '{i}.mp4'\n" for i in range(len(scenes)))
@@ -1099,7 +869,7 @@ def main():
     with open("history.json", "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=1)
 
-    print(f"Done! Duration: {clock:.1f}s, Footage credits: {len(credits)}", flush=True)
+    print(f"Done! Duration: {clock:.1f}s, Verified stock credits: {len(credits)}", flush=True)
 
 
 if __name__ == "__main__":

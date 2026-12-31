@@ -1,28 +1,25 @@
-# Title to Video — Depth-Theory Style Documentary Studio
+# Title to Video — 2D Flat-Vector Motion Graphics Documentary Studio
 
-Enter a **topic/title** and **duration** in GitHub Actions to generate a dark cinematic English ocean/science documentary inspired by `@depththeoryofficial` — combining **real HD Pexels underwater/nature video footage**, dark abyssal color grading, monochrome-horror contrast moments, sonar/depth HUD overlays, environmental sound effects (no unnecessary background music), grounded male narration, crisp ASS subtitles, and a bold monochrome + crimson hook thumbnail.
+Enter a **topic/title** and **duration** in GitHub Actions to generate a smooth **24fps, 16:9 minimalist 2D flat-vector animated documentary** in **English**, combining dark teal/navy volumetric underwater motion graphics, hand-crafted SVG vector rigs, glowing sonar soundwave bursts, cyan X-ray anatomy cutaways, grounded male narration with deliberate pauses, environmental SFX (no unnecessary background music), and zero-overlap ASS captions.
+
+## Visual Engine
+- **Studio 24fps 2D flat-vector templates (`motion_scenes.py`):**
+  1. `encounter_sonar` — scuba diver recoiling + rising air bubbles + stylized sperm whale gliding in + glowing white/cyan sonar rings + sharp cyan energy streaks + `"230 DECIBELS"` callout line
+  2. `scale_comparison` — accurately scaled whale vs 1.8m diver with cyan dimension ruler
+  3. `xray_anatomy` — glowing cyan X-ray cutaway with scanline sweep & anatomy callouts
+  4. `ship_incident` — moonlit 1820 wooden whaling ship rocking on animated waves with rising twin-lobe whale fluke
+  5. `deep_dive` — vertical midnight-zone descent with scrolling depth meter
+- **Verified real HD stock B-roll (`PIXABAY_API_KEY`):** For additional real ocean/storm/nature shots, Pixabay results pass **strict tag filtering + Gemini Vision thumbnail verification** (rejecting wrong animals like cats/birds/roosters, cartoons, or text). If none pass, the renderer cleanly falls back to the 2D flat-vector templates.
 
 ## Setup (once)
-1. **Gemini API Key (free):** Get from [Google AI Studio](https://aistudio.google.com) → add GitHub secret `GEMINI_API_KEY`.
-2. **Pixabay API Key (free, instant — no card):** Sign up / log in at [pixabay.com/api/docs](https://pixabay.com/api/docs/) → copy your API key shown on that page → add GitHub secret `PIXABAY_API_KEY`.
-   - *(Optional: `PEXELS_API_KEY` is also supported if you already have one; Pexels currently paused new key signups.)*
-   - Repo **Settings → Secrets and variables → Actions → New repository secret**.
-   - *(If no stock key is set, the script falls back to high-res Wikimedia Commons CC photos.)*
+1. **Gemini API Key (free):** [Google AI Studio](https://aistudio.google.com) → GitHub secret `GEMINI_API_KEY`.
+2. **Pixabay API Key (free, instant — optional for hybrid real B-roll):** [pixabay.com/api/docs](https://pixabay.com/api/docs/) → GitHub secret `PIXABAY_API_KEY`.
 
 ## Make a video
-**Actions** tab → **Make video** → **Run workflow**:
-- `title`: Documentary topic / title
-- `minutes`: Duration in minutes (`1–15`)
+**Actions** tab → **Make video** → **Run workflow** → enter `title` and `minutes` (`1–15`).
 
-Download the **`video`** artifact when finished:
-- `video.mp4` — 1280×720 dark cinematic documentary with graded real HD B-roll (2 shots per scene with crossfades), sonar/depth HUD, male narration, environmental SFX, and crisp subtitles
-- `thumbnail.jpg` — High-contrast monochrome Depth-Theory-style thumbnail with bold white + crimson hook text and curved red arrow
-- `youtube.txt` — Full 10-section documentary script, chapters, Pexels/Wikimedia credits, description, and tags
+Download the **`video`** artifact:
+- `video.mp4` — 1280×720 24fps animated documentary with non-overlapping captions & environmental SFX
+- `thumbnail.jpg` — Crisp 16:9 sonar encounter thumbnail
+- `youtube.txt` — Full script, chapters, credits, and tags
 - `script.json` — Raw Gemini JSON output
-
-## Notes
-- Every run avoids repeating previous hooks and stock footage (`history.json`).
-- Keep the Pexels/Wikimedia credits from `youtube.txt` in your YouTube description.
-- Check facts before publishing: the script is AI-written.
-- `edge-tts` is an unofficial free service and can stop working.
-- If a Gemini model is retired, edit `MODELS` in `generate.py` (or set `GEMINI_MODEL`).
