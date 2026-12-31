@@ -19,6 +19,14 @@
    "svg_scenes": 5,
    "opening": "Picture this. You dive into ink-black depths. A massive square head emerges from the abyss. It locks right onto you.",
    "headings": "The Silent Shadow | Titans of the Deep | The Acoustic Hammer | History of Impact | Zero Margin"
+  },
+  {
+   "language": "English",
+   "voice": "en-US-BrianNeural",
+   "minutes": 1,
+   "svg_scenes": 5,
+   "opening": "Picture this. You dive into ink-black depths. A massive square head emerges from the abyss. It locks right onto you.",
+   "headings": "The Silent Shadow | 50 Tons of Muscle | 230 Decibels | History of Impact | Subscribe for More"
   }
  ]
 }
