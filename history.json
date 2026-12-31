@@ -64,5 +64,17 @@
    "opening": "Picture this. You are drifting in an endless blue void. A massive square head emerges from the ink. It locks directly onto you.",
    "headings": "THE ABYSSAL ENCOUNTER | TITANIC SCALE | ACOUSTIC HAMMER | HISTORICAL WRATH | MIDNIGHT DESCENT"
   }
+ ],
+ "a399ccb6f4b3": [
+  {
+   "voice": "en-US-AndrewNeural",
+   "minutes": 1,
+   "media": [
+    "pbv:341704",
+    "pbv:384401"
+   ],
+   "opening": "Picture this: you drop beneath the waves, watching sunlight fade into an endless, crushing abyss.",
+   "headings": "THE SUNLIGHT ENDS HERE | MASSIVE PROPORTIONS | BUILT FOR CRUSHING PRESSURE | THEY SEE YOU FIRST | WHAT WAITS BELOW?"
+  }
  ]
 }
