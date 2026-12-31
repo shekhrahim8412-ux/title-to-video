@@ -3,11 +3,11 @@ on:
   workflow_dispatch:
     inputs:
       title:
-        description: "Video title / topic"
+        description: "Documentary topic / title"
         required: true
       minutes:
-        description: "Approx length in minutes (1-15)"
-        default: "8"
+        description: "Duration in minutes (1-15)"
+        default: "5"
 permissions:
   contents: write
 concurrency: make-video
@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu-core librsvg2-bin
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-freefont-ttf librsvg2-bin
       - run: pip install -r requirements.txt
       - run: python generate.py
         env:
