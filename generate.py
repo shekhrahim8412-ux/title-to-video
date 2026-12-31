@@ -680,13 +680,12 @@ def write_scene_ass(scene, caps, dur, out_ass, include_title=True):
 def build_badge_png(scene, start_clock, out_png):
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(img, "RGBA")
-    mm, ss = int(start_clock // 60), int(start_clock % 60)
     ch = (scene.get("chapter_label") or f"SCENE {scene.get('scene_number', 1)}").upper()[:24]
-    badge = f"{mm}:{ss:02d}  •  {ch}"
-    bw = max(165, len(badge) * 10 + 36)
+    f_badge = font(14)
+    bw = int(d.textlength(ch, font=f_badge)) + 48
     d.rounded_rectangle((44, 28, 44 + bw, 58), radius=15, fill=(4, 14, 22, 185), outline=(94, 220, 240, 120), width=1)
     d.ellipse((57, 39, 65, 47), fill=(56, 232, 255, 240))
-    d.text((74, 43), badge, font=font(14), fill=(236, 248, 252, 240), anchor="lm")
+    d.text((74, 43), ch, font=f_badge, fill=(236, 248, 252, 240), anchor="lm")
     img.save(out_png)
     return out_png
 
