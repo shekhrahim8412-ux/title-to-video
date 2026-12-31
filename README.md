@@ -1,26 +1,27 @@
-# Title to Video — Minimalist 2D Animated Documentary
+# Title to Video — Depth-Theory Style Documentary Studio
 
-Enter a **topic/title** and **duration** in GitHub Actions to generate a dark cinematic minimalist 2D flat-vector animated documentary in **English**, complete with natural male narration, environmental sound effects (no unnecessary background music), floating atmospheric particles, smooth camera pans/zooms, and synced captions.
+Enter a **topic/title** and **duration** in GitHub Actions to generate a dark cinematic English ocean/science documentary inspired by `@depththeoryofficial` — combining **real HD Pexels underwater/nature video footage**, dark abyssal color grading, monochrome-horror contrast moments, sonar/depth HUD overlays, environmental sound effects (no unnecessary background music), grounded male narration, crisp ASS subtitles, and a bold monochrome + crimson hook thumbnail.
 
 ## Setup (once)
-1. Get a free API key from Google AI Studio (`aistudio.google.com`).
-2. Repo **Settings → Secrets and variables → Actions → New repository secret**: `GEMINI_API_KEY`.
+1. **Gemini API Key (free):** Get from [Google AI Studio](https://aistudio.google.com) → add GitHub secret `GEMINI_API_KEY`.
+2. **Pexels API Key (free, no card):** Get from [pexels.com/api](https://www.pexels.com/api/) → add GitHub secret `PEXELS_API_KEY`.
+   - Repo **Settings → Secrets and variables → Actions → New repository secret**.
+   - *(If `PEXELS_API_KEY` is missing, the script falls back to high-res Wikimedia Commons CC photos.)*
 
 ## Make a video
 **Actions** tab → **Make video** → **Run workflow**:
 - `title`: Documentary topic / title
 - `minutes`: Duration in minutes (`1–15`)
 
-When it finishes, download the `video` artifact:
-- `video.mp4` — 1280×720 minimalist 2D flat-vector animated documentary with English male voiceover, subtle environmental SFX, camera motion, particles, and captions
-- `thumbnail.jpg` — Dark cinematic documentary thumbnail
-- `youtube.txt` — Complete documentary output (Title, Main Concept, Opening Hook, Scene-by-Scene Script, exact English voiceover, visual descriptions, animation directions, on-screen text, sound effects, final conclusion, tags)
+Download the **`video`** artifact when finished:
+- `video.mp4` — 1280×720 dark cinematic documentary with graded real HD B-roll (2 shots per scene with crossfades), sonar/depth HUD, male narration, environmental SFX, and crisp subtitles
+- `thumbnail.jpg` — High-contrast monochrome Depth-Theory-style thumbnail with bold white + crimson hook text and curved red arrow
+- `youtube.txt` — Full 10-section documentary script, chapters, Pexels/Wikimedia credits, description, and tags
 - `script.json` — Raw Gemini JSON output
 
 ## Notes
-- Gemini generates both the complete script and custom 2D flat-vector SVG visuals per scene (`rsvg-convert` renders them).
-- If any scene's SVG is invalid or blank, a built-in minimalist 2D flat-vector dark-cinematic renderer takes over automatically.
-- `history.json` avoids repeating hooks/headings for the same topic.
+- Every run avoids repeating previous hooks and stock footage (`history.json`).
+- Keep the Pexels/Wikimedia credits from `youtube.txt` in your YouTube description.
 - Check facts before publishing: the script is AI-written.
 - `edge-tts` is an unofficial free service and can stop working.
 - If a Gemini model is retired, edit `MODELS` in `generate.py` (or set `GEMINI_MODEL`).

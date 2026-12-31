@@ -1,6 +1,7 @@
-"""Title -> minimalist 2D flat-vector animated documentary video (English only) with Gemini script & SVG visuals + environmental SFX."""
+"""Title -> dark cinematic English documentary video (Depth-Theory style) using real Pexels HD footage + Wikimedia fallback, dark grading, sonar/depth HUD, ASS subtitles, environmental SFX, and monochrome+crimson thumbnail."""
 import asyncio
 import hashlib
+import io
 import json
 import math
 import os
@@ -8,20 +9,18 @@ import random
 import re
 import shutil
 import subprocess
-import textwrap
 import time
-import xml.etree.ElementTree as ET
 
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 W, H, FPS = 1280, 720, 24
 TITLE = os.environ.get("TITLE", "").strip()
 MINUTES = max(1, min(15, int(os.environ.get("MINUTES") or 5)))
-LANGUAGE = "English"
-FAKE = os.environ.get("FAKE") == "1"  # offline test: no API, no TTS
+PEXELS_API_KEY = os.environ.get("PEXELS_API_KEY", "").strip()
+FAKE = os.environ.get("FAKE") == "1"  # offline test: synthetic dark ocean clips, no API, no TTS
+UA = {"User-Agent": "title-to-video/2.0 (GitHub Actions; %s)" % os.environ.get("GITHUB_REPOSITORY", "local")}
 
-# Fast Flash-Lite first to avoid long thinking timeouts; fall back to other Flash models.
 MODELS = [
     m
     for m in [
@@ -42,23 +41,19 @@ ENGLISH_VOICES = [
 ]
 
 FONT_BOLD_CANDIDATES = [
-    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
 ]
 FONT_REG_CANDIDATES = [
-    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
 ]
 
-PALETTE = {
-    "bg_top": (4, 10, 20),
-    "bg_bottom": (10, 24, 44),
-    "glow": (36, 98, 138),
-    "accent": (94, 198, 224),
-    "accent_warm": (224, 172, 92),
-    "muted": (122, 148, 172),
-    "text": (236, 244, 250),
-    "panel": (6, 15, 28),
+GRADES = {
+    "abyss": "eq=contrast=1.14:brightness=-0.03:saturation=0.48,colorbalance=bs=0.14:bm=0.06:gs=0.03:rs=-0.05,vignette=PI/4.3",
+    "mono_horror": "hue=s=0,eq=contrast=1.24:brightness=-0.02,vignette=PI/4.0",
+    "deep_blue": "eq=contrast=1.12:brightness=-0.02:saturation=0.70,colorbalance=bs=0.15:bm=0.08:rs=-0.04,vignette=PI/4.8",
+    "crimson_alert": "eq=contrast=1.18:brightness=-0.03:saturation=0.40,colorbalance=rs=0.10:rm=0.04:bs=0.04,vignette=PI/4.0",
 }
 
 _fonts = {}
@@ -87,16 +82,6 @@ def font(n, bold=True):
     return _fonts[key]
 
 
-def ease(x):
-    x = max(0.0, min(1.0, x))
-    return 1.0 - (1.0 - x) ** 3
-
-
-def ease_in_out(x):
-    x = max(0.0, min(1.0, x))
-    return x * x * (3.0 - 2.0 * x)
-
-
 def load_history():
     try:
         with open("history.json", encoding="utf-8") as f:
@@ -109,12 +94,12 @@ def scene_count_target(minutes):
     if minutes <= 1:
         return 5
     if minutes == 2:
-        return 6
+        return 7
     if minutes <= 5:
-        return min(8, minutes + 4)
+        return min(10, minutes + 5)
     if minutes <= 10:
-        return min(12, minutes + 3)
-    return min(15, minutes + 1)
+        return min(14, minutes + 4)
+    return min(18, minutes + 3)
 
 
 def pick_voice(old):
@@ -186,185 +171,55 @@ def ask_gemini(prompt):
 
 
 def build_prompt(old):
-    target_words = MINUTES * 135
+    target_words = MINUTES * 140
     target_scenes = scene_count_target(MINUTES)
     words_per_scene = max(24, target_words // target_scenes)
     used = "\n".join(
         f"- opening: {o.get('opening', '')}; headings: {o.get('headings', '')}"
         for o in old[-8:]
     )
-    script_lang_rule = (
-        "Write the exact voiceover, titles, labels, and all text strictly in natural, engaging English suitable for a male narrator."
-    )
-    return f"""[ MINIMALIST 2D ANIMATED DOCUMENTARY SCRIPT GENERATOR
+    return f"""[ DARK CINEMATIC DOCUMENTARY SCRIPT GENERATOR ]
 
-Act as a professional documentary writer, science storyteller, animation director, and cinematic scriptwriter.
-
-Your task is to create a complete, highly engaging documentary script inspired by minimalist 2D animated educational documentaries.
+Act as a master documentary writer, marine/science storyteller, and director inspired by dark, high-retention cinematic ocean documentaries like Depth Theory.
 
 TOPIC: {TITLE}
 
 VIDEO SETTINGS
+- Duration: {MINUTES} minute(s) (approximately {target_words} spoken English narration words total across {target_scenes} sequential scenes, ~{words_per_scene} words per scene).
+- Language: English strictly.
+- Narration: Calm, suspenseful, grounded English male voice with deliberate pauses. Use up to 2 `[pause]` markers inside a scene's voiceover for dramatic tension.
+- No live-action presenter. No talking-head footage. No unnecessary background music. Use appropriate environmental sound effects.
 
-- Duration: {MINUTES} minute(s) (approximately {target_words} spoken narration words total across {target_scenes} sequential scenes, ~{words_per_scene} words per scene).
-- Animation: Minimalist 2D flat-vector animation.
-- Visual style: Dark cinematic educational explainer.
-- Narration: Natural, engaging male voice.
-- Language: English.
-- No live-action presenter.
-- No talking-head footage.
-- No unnecessary background music.
-- Use appropriate environmental sound effects.
+STORYTELLING RULES
+- Open Scene 1 with a gripping second-person hook ("Picture this...") placing the viewer directly in the moment based on a real encounter.
+- Build curiosity and suspense continuously. Every scene must flow naturally from the previous one.
+- Explain scale, biology/mechanics, real documented incidents, surprising twists, and realistic survival options/conclusions using short, punchy sentences.
+- Be factually accurate: never invent statistics, dates, or discoveries. Clearly flag uncertainty or hypothetical "what if" moments.
+- End with a memorable takeaway and a natural question/call-to-action for viewers.
 
-1. STORYTELLING STYLE
+VISUAL FOOTAGE RULES (REAL HD B-ROLL FROM PEXELS)
+- Do NOT generate SVG code or cartoons.
+- Instead, for EVERY scene give 2–3 concrete, filmable stock-footage search queries inside "pexels_queries" (2–5 plain English words each, describing real subjects Pexels actually films: e.g. ["sperm whale underwater", "scuba diver dark ocean", "deep sea bubbles", "stormy ocean waves night"]).
+- Mix "grade" across scenes for cinematic Depth-Theory pacing:
+  - "abyss" (dark muted navy-teal underwater mood)
+  - "mono_horror" (stark high-contrast black-and-white moments for eerie reveals)
+  - "deep_blue" (rich deep ocean cinematic blue)
+  - "crimson_alert" (dark tense contrast for danger/incidents)
+- Choose "overlay_style" sparingly for clean motion-graphics accents:
+  - "sonar" (subtle concentric sonar arcs for hunting/echolocation/detection)
+  - "depth_scale" (clean minimal vertical stat/depth indicator using "depth_label", e.g. "2,000 M" or "230 dB")
+  - "none" (clean full-frame footage)
+- Also create a punchy thumbnail hook in "thumbnail_hook" (2–4 ALL-CAPS words like "IT HEARS YOU.." or "DON'T DIVE DEEPER..") and put 1–2 words from it into "thumbnail_red_word" to highlight in crimson red.
 
-Create a documentary that feels like a fascinating animated mystery.
-
-The storytelling must:
-
-- Begin with a powerful curiosity-driven hook.
-- Introduce an interesting question or mystery.
-- Build curiosity gradually.
-- Explain complicated concepts using simple examples.
-- Include surprising discoveries and unexpected facts.
-- Maintain suspense throughout the documentary.
-- Connect every scene naturally.
-- End with a memorable conclusion.
-
-Avoid boring textbook-style explanations.
-
-Make the audience feel that they are discovering something new.
-
-2. VISUAL ANIMATION STYLE
-
-Every scene must follow this visual direction:
-
-- Minimalist 2D flat-vector illustrations.
-- Clean geometric shapes.
-- Simple cartoon characters and animal designs.
-- Dark navy, black, deep blue and muted color palette.
-- Subtle gradients and atmospheric lighting.
-- Simple but expressive character movements.
-- Animated scientific diagrams.
-- Underwater environments when relevant.
-- Animated geographical maps when relevant.
-- Floating particles and environmental details.
-- Smooth camera pans, zooms and transitions.
-- Clean typography and animated labels.
-
-Keep character designs, colors and illustration styles consistent throughout the video.
-
-3. SCENE-BY-SCENE SCRIPT
-
-Divide the complete documentary into sequential scenes.
-
-Each scene must contain:
-
-SCENE NUMBER AND TIMESTAMP
-
-VOICEOVER:
-Write the exact narration that the narrator will speak.
-
-VISUAL DESCRIPTION:
-Describe exactly what appears on screen.
-
-ANIMATION:
-Explain character movement, object movement, camera movement and transitions.
-
-ON-SCREEN TEXT:
-Provide short labels, numbers, scientific terms or important facts.
-
-SOUND DESIGN:
-Specify relevant environmental sounds and sound effects.
-
-4. STORY CONTINUITY
-
-Strictly follow these rules:
-
-- Every scene must continue from the previous scene.
-- No random scene changes.
-- No disconnected visual sequences.
-- No unnecessary repetition.
-- Voiceover must perfectly match the visuals.
-- Show the subject being discussed at that exact moment.
-- Introduce new visual elements whenever the narration introduces a new concept.
-- Maintain consistent character proportions and visual identity.
-
-5. RETENTION ENGINE
-
-Use these storytelling techniques:
-
-- First 5 seconds: Powerful hook.
-- Every 15–25 seconds: Introduce a new curiosity element.
-- Use unexpected facts and visual surprises.
-- Create unanswered questions and resolve them later.
-- Use simple visual comparisons to explain difficult concepts.
-- Maintain a natural storytelling rhythm.
-- Avoid unnecessarily long explanations.
-
-6. FACTUAL ACCURACY
-
-- Use scientifically and historically reliable information.
-- Never invent statistics, dates or discoveries.
-- Clearly distinguish scientific facts from hypothetical scenarios.
-- If a topic involves a What If scenario, make the hypothetical nature clear.
-- Avoid presenting speculation as established fact.
-
-7. ENDING
-
-Create a satisfying ending that:
-
-- Answers the central question.
-- Reveals the biggest takeaway.
-- Leaves the audience thinking.
-- Includes a natural YouTube subscription call-to-action.
-
-8. FINAL OUTPUT FORMAT
-
-First provide:
-
-1. Documentary title.
-2. Main concept.
-3. Opening hook.
-4. Complete scene-by-scene script.
-5. Exact {LANGUAGE} voiceover.
-6. Visual descriptions.
-7. Animation directions.
-8. On-screen text.
-9. Sound effects.
-10. Final conclusion.
-
-IMPORTANT:
-The final documentary must look and feel like a professionally produced minimalist 2D animated educational documentary.
-
-Do not generate generic stock-footage instructions.
-
-Do not use photorealistic 3D animation.
-
-Do not use live-action presenters.
-
-Prioritize visual storytelling, scientific explanations, curiosity, suspense and perfect voiceover-to-animation synchronization.
-
-Make every scene visually interesting and meaningfully different from the previous scene. ]
-
-ADDITIONAL RENDERING INSTRUCTIONS (REQUIRED FOR AUTOMATED VIDEO BUILD):
-- {script_lang_rule}
-- You may insert up to 2 `[pause]` markers inside a scene's voiceover for deliberate dramatic pauses.
-- Variation code: {rng.getrandbits(40):x}.
-- Earlier runs on this topic (pick a fresh angle, hook, structure, and visuals):
+Variation code: {rng.getrandbits(40):x}.
+Earlier runs on this topic (use a fresh hook, angle, and footage queries):
 {used or "none"}
-- For EVERY scene, generate a custom minimalist 2D flat-vector illustration inside the "svg" field:
-  - viewBox="0 0 1280 720" with transparent background (our renderer paints the dark navy/deep blue gradient backdrop and animated floating particles behind it).
-  - Use clean geometric shapes, subtle SVG linearGradient/radialGradient atmospheric lighting, consistent dark navy/deep blue/muted palette (#0d2238, #163654, #2b5c82, #5ec6e0, #e0ac5c, #c9d9e6).
-  - Keep ALL main illustrations and labels inside the safe middle area: x between 60 and 1220, y between 110 and 545.
-    (Leave y < 110 open for scene number/timestamp badge and on-screen heading, and y > 545 open for live subtitles.)
-  - Keep each SVG clean and compact (12–40 elements: rect, circle, ellipse, line, polyline, polygon, path, text, g, defs, linearGradient, radialGradient).
-  - Use font-family="FreeSans, DejaVu Sans, sans-serif" on SVG text elements.
-  - NO <script>, NO <image>, NO <foreignObject>, NO <style>, NO external URLs.
 
-Return ONLY valid JSON with this exact schema:
+Return ONLY valid JSON matching this schema:
 {{
   "youtube_title": str,
+  "thumbnail_hook": str (2-4 uppercase words ending with ".."),
+  "thumbnail_red_word": str (1-2 words from thumbnail_hook),
   "main_concept": str,
   "opening_hook": str,
   "description": str,
@@ -373,16 +228,18 @@ Return ONLY valid JSON with this exact schema:
   "scenes": [
     {{
       "scene_number": int,
-      "timestamp": str (e.g. "0:00-0:20"),
-      "voiceover": str (exact narration in English),
+      "timestamp": str (e.g. "0:00-0:15"),
+      "chapter_label": str (2-3 uppercase words, e.g. "THE ENCOUNTER"),
+      "voiceover": str (exact English narration, short gripping sentences, max 2 [pause]),
       "visual_description": str,
       "animation": str,
-      "camera_move": "zoom_in|zoom_out|pan_left|pan_right|drift_up",
-      "on_screen_text": str (short punchy label/fact/number, max 7 words),
+      "pexels_queries": [str, str],
+      "grade": "abyss|mono_horror|deep_blue|crimson_alert",
+      "overlay_style": "none|sonar|depth_scale",
+      "depth_label": str (short metric like "2,000 M" or "230 dB", or empty string),
+      "on_screen_text": str (short punchy label/fact, max 6 words),
       "sound_design": str (environmental SFX description, no unnecessary BGM),
-      "sfx_type": "underwater|sonar|wind|heartbeat|rumble|whoosh|rain|pulse|none",
-      "particles": "bubbles|dust|snow|none",
-      "svg": str (compact valid <svg viewBox="0 0 1280 720" ...>...</svg>)
+      "sfx_type": "underwater|sonar|wind|heartbeat|rumble|whoosh|rain|pulse|none"
     }}
   ]
 }}"""
@@ -391,75 +248,43 @@ Return ONLY valid JSON with this exact schema:
 def fake_script():
     return {
         "youtube_title": TITLE,
-        "main_concept": "A minimalist 2D animated mystery exploring the hidden scale and biology beneath the surface.",
-        "opening_hook": "Picture this... beneath you, nothing but dark blue silence.",
-        "description": "Offline minimalist 2D animated documentary test.",
-        "tags": ["documentary", "science", "2d animation", "explainer"],
-        "conclusion": "Understanding nature replaces fear with respect. Subscribe for more animated deep dives.",
+        "thumbnail_hook": "IT HEARS YOU..",
+        "thumbnail_red_word": "HEARS YOU..",
+        "main_concept": "Exploring the hidden scale, sound power, and eerie encounters of the deep ocean.",
+        "opening_hook": "Picture this. You float in ink-black water. Then a sound hits your chest.",
+        "description": "Offline Depth-Theory style documentary test render.",
+        "tags": ["ocean", "documentary", "deep sea", "science"],
+        "conclusion": "The deep ocean isn't hunting us—it's simply far larger than we imagine. Subscribe for more.",
         "scenes": [
             {
                 "scene_number": 1,
-                "timestamp": "0:00-0:12",
-                "voiceover": "Picture this... [pause] You float in deep open water. Then a massive geometric shadow slowly rises beneath you.",
-                "visual_description": "Dark navy underwater ocean gradient with tiny diver silhouette above a massive geometric shadow.",
-                "animation": "Slow camera zoom in while diver gently floats and subtle sonar rings expand.",
-                "camera_move": "zoom_in",
-                "on_screen_text": "DEPTH: 120 METERS • UNKNOWN SIGNAL",
-                "sound_design": "Deep muffled underwater current with a soft distant sonar ping.",
+                "timestamp": "0:00-0:10",
+                "chapter_label": "THE ENCOUNTER",
+                "voiceover": "Picture this. [pause] Total darkness beneath your fins. Then a low click vibrates right through your lungs.",
+                "visual_description": "Dark open ocean abyss with light shafts fading into ink-black depth.",
+                "animation": "Slow push into dark water with concentric sonar arcs.",
+                "pexels_queries": ["deep ocean underwater dark", "scuba diver abyss"],
+                "grade": "abyss",
+                "overlay_style": "sonar",
+                "depth_label": "1,000 M",
+                "on_screen_text": "Sound Travels 4x Faster Underwater",
+                "sound_design": "Deep underwater current with distant sonar pulse.",
                 "sfx_type": "sonar",
-                "particles": "bubbles",
-                "svg": (
-                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">'
-                    '<defs><radialGradient id="spot" cx="50%" cy="22%" r="60%">'
-                    '<stop offset="0%" stop-color="#5ec6e0" stop-opacity="0.32"/>'
-                    '<stop offset="100%" stop-color="#05101e" stop-opacity="0"/>'
-                    '</radialGradient></defs>'
-                    '<rect x="60" y="110" width="1160" height="435" fill="url(#spot)"/>'
-                    '<circle cx="640" cy="360" r="175" fill="none" stroke="#5ec6e0" stroke-opacity="0.22" stroke-width="2" stroke-dasharray="10 10"/>'
-                    '<circle cx="640" cy="360" r="110" fill="none" stroke="#5ec6e0" stroke-opacity="0.4" stroke-width="2"/>'
-                    '<path d="M250 420 C430 330, 770 315, 1020 398 C860 475, 440 490, 250 420 Z" fill="#102944" stroke="#5ec6e0" stroke-opacity="0.65" stroke-width="2.5"/>'
-                    '<circle cx="640" cy="228" r="13" fill="#e0ac5c"/>'
-                    '<line x1="640" y1="242" x2="640" y2="294" stroke="#e0ac5c" stroke-width="6" stroke-linecap="round"/>'
-                    '<line x1="640" y1="265" x2="615" y2="285" stroke="#e0ac5c" stroke-width="4" stroke-linecap="round"/>'
-                    '<line x1="640" y1="265" x2="665" y2="285" stroke="#e0ac5c" stroke-width="4" stroke-linecap="round"/>'
-                    '<text x="640" y="520" fill="#9ad8ea" font-family="FreeSans, DejaVu Sans, sans-serif" font-size="22" text-anchor="middle">120 m DEPTH  •  SIGNAL DETECTED</text>'
-                    '</svg>'
-                ),
             },
             {
                 "scene_number": 2,
-                "timestamp": "0:12-0:24",
-                "voiceover": "Side by side, a human looks impossibly small. [pause] Yet the real mystery lies inside its sound.",
-                "visual_description": "Flat geometric scale comparison diagram with muted blue silhouettes and clean labels.",
-                "animation": "Smooth camera pan right revealing scale markers.",
-                "camera_move": "pan_right",
-                "on_screen_text": "SCALE: 1.8m vs 18m",
-                "sound_design": "Gentle low underwater hush.",
-                "sfx_type": "underwater",
-                "particles": "dust",
-                "svg": "",
-            },
-            {
-                "scene_number": 3,
-                "timestamp": "0:24-0:36",
-                "voiceover": "Scientists discovered its acoustic clicks travel for miles. [pause] Sound becomes sight in complete darkness.",
-                "visual_description": "Minimalist animated acoustic wave rings moving across deep blue grid.",
-                "animation": "Camera gently drifts upward as sound pulses expand.",
-                "camera_move": "drift_up",
-                "on_screen_text": "ACOUSTIC PULSE: 200+ dB",
-                "sound_design": "Soft rhythmic low pulse echo.",
-                "sfx_type": "pulse",
-                "particles": "bubbles",
-                "svg": (
-                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">'
-                    '<rect x="110" y="155" width="1060" height="355" rx="18" fill="#091a2e" fill-opacity="0.72" stroke="#2d6488" stroke-width="2"/>'
-                    '<path d="M180 330 Q300 210 420 330 T660 330 T900 330 T1110 330" fill="none" stroke="#5ec6e0" stroke-width="4"/>'
-                    '<path d="M180 330 Q300 260 420 330 T660 330 T900 330 T1110 330" fill="none" stroke="#e0ac5c" stroke-opacity="0.7" stroke-width="2.5"/>'
-                    '<circle cx="290" cy="330" r="10" fill="#e0ac5c"/>'
-                    '<circle cx="940" cy="330" r="10" fill="#5ec6e0"/>'
-                    '<text x="640" y="470" fill="#cfe6f5" font-family="FreeSans, DejaVu Sans, sans-serif" font-size="22" text-anchor="middle">NAVIGATING DARKNESS WITH SOUND</text>'
-                    '</svg>'
-                ),
+                "timestamp": "0:10-0:20",
+                "chapter_label": "THE WEAPON",
+                "voiceover": "Nothing down here sees clearly. [pause] So the giants evolved sound loud enough to shake bone.",
+                "visual_description": "High-contrast monochrome underwater expanse with minimal depth scale.",
+                "animation": "Cut between dark ocean textures with monochrome horror grade.",
+                "pexels_queries": ["whale underwater ocean", "dark sea surface waves"],
+                "grade": "mono_horror",
+                "overlay_style": "depth_scale",
+                "depth_label": "230 dB",
+                "on_screen_text": "Loudest Animal On Earth",
+                "sound_design": "Low sub-bass rumble fading beneath narration.",
+                "sfx_type": "rumble",
             },
         ],
     }
@@ -471,155 +296,12 @@ def write_script(old):
     return ask_gemini(build_prompt(old))
 
 
-def sanitize_svg(svg_text):
-    """Strip unsafe tags/attrs and enforce safe bilingual fonts + dimensions."""
-    if not svg_text or "<svg" not in svg_text.lower():
-        return None
-    s = svg_text.strip()
-    s = re.sub(r"```(?:svg|xml)?\s*", "", s)
-    s = re.sub(r"\s*```$", "", s)
-    start = s.lower().find("<svg")
-    end = s.lower().rfind("</svg>")
-    if start == -1 or end == -1:
-        return None
-    s = s[start : end + 6]
-    for tag in ("script", "foreignObject", "style", "image"):
-        s = re.sub(rf"<{tag}\b[^>]*>.*?</{tag}>", "", s, flags=re.I | re.S)
-        s = re.sub(rf"<{tag}\b[^>]*/>", "", s, flags=re.I)
-    try:
-        root = ET.fromstring(s)
-    except ET.ParseError:
-        return None
-
-    banned = {"script", "foreignobject", "style", "image", "iframe", "object", "embed"}
-    for parent in list(root.iter()):
-        for child in list(parent):
-            local = child.tag.split("}")[-1].lower()
-            if local in banned:
-                parent.remove(child)
-                continue
-            for attr in list(child.attrib):
-                attr_l = attr.split("}")[-1].lower()
-                val = child.attrib[attr].strip()
-                if attr_l.startswith("on"):
-                    del child.attrib[attr]
-                elif attr_l == "href" and not val.startswith("#"):
-                    del child.attrib[attr]
-                elif "url(" in val.lower() and not re.fullmatch(r"url\(#[-_a-zA-Z0-9]+\)", val):
-                    del child.attrib[attr]
-            if local in ("text", "tspan"):
-                child.set("font-family", "FreeSans, DejaVu Sans, sans-serif")
-
-    if "}" not in root.tag:
-        root.set("xmlns", "http://www.w3.org/2000/svg")
-    if not root.get("viewBox"):
-        root.set("viewBox", f"0 0 {W} {H}")
-    root.set("width", str(W))
-    root.set("height", str(H))
-    return ET.tostring(root, encoding="unicode")
-
-
-def rasterize_svg(svg_text, out_prefix):
-    if not shutil.which("rsvg-convert"):
-        return None
-    clean = sanitize_svg(svg_text)
-    if not clean:
-        return None
-    svg_path = f"{out_prefix}.svg"
-    png_path = f"{out_prefix}.png"
-    with open(svg_path, "w", encoding="utf-8") as f:
-        f.write(clean)
-    try:
-        subprocess.run(
-            ["rsvg-convert", "-w", str(W), "-h", str(H), "-o", png_path, svg_path],
-            check=True,
-            timeout=15,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        img = Image.open(png_path).convert("RGBA")
-        if img.getchannel("A").getextrema()[1] < 10:
-            return None
-        return img
-    except Exception:
-        return None
-
-
-def make_backdrop():
-    """Dark navy -> deep blue vertical atmospheric gradient with subtle spotlight."""
-    img = Image.new("RGB", (W, H), PALETTE["bg_top"])
-    px = ImageDraw.Draw(img)
-    r0, g0, b0 = PALETTE["bg_top"]
-    r1, g1, b1 = PALETTE["bg_bottom"]
-    for y in range(H):
-        f = y / max(1, H - 1)
-        px.line(
-            (0, y, W, y),
-            fill=(int(r0 + (r1 - r0) * f), int(g0 + (g1 - g0) * f), int(b0 + (b1 - b0) * f)),
-        )
-    overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(overlay, "RGBA")
-    gr, gg, gb = PALETTE["glow"]
-    cx, cy = W // 2, 310
-    for rad, alpha in ((540, 14), (390, 18), (250, 22), (140, 20)):
-        d.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), fill=(gr, gg, gb, alpha))
-    # Very faint geometric framing ticks
-    accent = PALETTE["accent"]
-    for x0, y0, sx, sy in ((24, 24, 1, 1), (W - 24, 24, -1, 1), (24, H - 24, 1, -1), (W - 24, H - 24, -1, -1)):
-        d.line((x0, y0, x0 + sx * 22, y0), fill=accent + (95,), width=2)
-        d.line((x0, y0, x0, y0 + sy * 22), fill=accent + (95,), width=2)
-    return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
-
-
-def make_particles(kind, seed_idx):
-    if kind == "none":
-        return []
-    r = random.Random(seed_idx * 97 + 13)
-    count = 28 if kind == "bubbles" else (34 if kind == "snow" else 26)
-    items = []
-    for _ in range(count):
-        items.append(
-            {
-                "x": r.uniform(0, W),
-                "y": r.uniform(0, H),
-                "rad": r.uniform(2.0, 6.5 if kind == "bubbles" else 3.2),
-                "speed": r.uniform(14, 38) if kind == "bubbles" else (r.uniform(18, 42) if kind == "snow" else r.uniform(6, 16)),
-                "drift": r.uniform(-10, 10),
-                "phase": r.uniform(0, math.tau),
-                "alpha": r.randint(35, 95),
-            }
-        )
-    return items
-
-
-def draw_particles(img, kind, particles, t):
-    if not particles:
-        return
-    d = ImageDraw.Draw(img, "RGBA")
-    for p in particles:
-        if kind == "bubbles":
-            x = (p["x"] + math.sin(t * 0.9 + p["phase"]) * 12) % W
-            y = (p["y"] - t * p["speed"]) % H
-            r = p["rad"]
-            d.ellipse((x - r, y - r, x + r, y + r), outline=(145, 222, 240, p["alpha"]), width=1)
-        elif kind == "snow":
-            x = (p["x"] + t * p["drift"]) % W
-            y = (p["y"] + t * p["speed"]) % H
-            r = p["rad"]
-            d.ellipse((x - r, y - r, x + r, y + r), fill=(215, 232, 245, p["alpha"]))
-        else:
-            x = (p["x"] + t * p["drift"]) % W
-            y = (p["y"] - t * p["speed"] * 0.4 + math.sin(t * 0.6 + p["phase"]) * 10) % H
-            r = p["rad"]
-            d.ellipse((x - r, y - r, x + r, y + r), fill=(150, 200, 225, p["alpha"]))
-
-
 def clean_narration_for_display(text):
     return re.sub(r"\s*\[pause\]\s*", " ", str(text), flags=re.I).strip()
 
 
 def split_for_pauses(text):
-    raw = [c.strip() for c in re.split(r"\[pause\]", str(text), flags=re.I) if re.search(r"[^\s\.,!?;:\-—…।]", c)]
+    raw = [c.strip() for c in re.split(r"\[pause\]", str(text), flags=re.I) if re.search(r"[A-Za-z0-9]", c)]
     if not raw:
         return [clean_narration_for_display(text) or "..."]
     if len(raw) > 3:
@@ -627,7 +309,7 @@ def split_for_pauses(text):
     return raw
 
 
-def duration(path):
+def probe_duration(path):
     return float(
         subprocess.check_output(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path]
@@ -647,7 +329,6 @@ def make_silence(path, sec):
 
 
 def generate_sfx_wav(sfx_type, dur, out_wav):
-    """Create subtle procedural environmental SFX (no unnecessary background music)."""
     sfx = (sfx_type or "none").lower().strip()
     if sfx == "none" or dur <= 0.2:
         return None
@@ -663,7 +344,7 @@ def generate_sfx_wav(sfx_type, dur, out_wav):
     elif sfx == "heartbeat":
         filt = f"aevalsrc=0.18*sin(2*PI*58*t)*(exp(-18*mod(t\\,1.2))+0.65*exp(-18*mod(t+0.92\\,1.2))):s=24000:d={d},lowpass=f=140"
     elif sfx == "rumble":
-        filt = f"anoisesrc=color=brown:duration={d}:amplitude=0.16,lowpass=f=95"
+        filt = f"anoisesrc=color=brown:duration={d}:amplitude=0.17,lowpass=f=95"
     elif sfx == "whoosh":
         filt = f"anoisesrc=color=pink:duration={d}:amplitude=0.09,lowpass=f=480,afade=t=in:st=0:d=0.6,afade=t=out:st={max(0.2, dur - 0.8):.3f}:d=0.8"
     elif sfx == "pulse":
@@ -709,20 +390,20 @@ def speak(text, voice, rate, pitch, out_path, work_prefix):
     display_text = clean_narration_for_display(text)
     if FAKE:
         subprocess.run(
-            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "3.6", out_path],
+            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono", "-t", "5.5", out_path],
             check=True,
         )
         words = display_text.split()
         caps = []
         chunk_count = max(1, math.ceil(len(words) / 7))
-        span = 3.2 / chunk_count
+        span = 5.0 / chunk_count
         for i in range(0, len(words), 7):
             idx = i // 7
-            caps.append((idx * span + 0.1, (idx + 1) * span + 0.1, " ".join(words[i : i + 7])))
+            caps.append((idx * span + 0.15, (idx + 1) * span + 0.15, " ".join(words[i : i + 7])))
         return caps
 
     chunks = split_for_pauses(text)
-    gap_sec = 0.58
+    gap_sec = 0.56
     all_words = []
     concat_files = []
     offset = 0.0
@@ -732,7 +413,7 @@ def speak(text, voice, rate, pitch, out_path, work_prefix):
         wlist = speak_chunk(chunk, voice, rate, pitch, cpath)
         for s, e, w in wlist:
             all_words.append((s + offset, e + offset, w))
-        cdur = duration(cpath)
+        cdur = probe_duration(cpath)
         concat_files.append(cpath)
         offset += cdur
         if idx < len(chunks) - 1:
@@ -760,182 +441,467 @@ def speak(text, voice, rate, pitch, out_path, work_prefix):
     return caps
 
 
-def draw_wrapped(d, text, x, y, size, fill="white", width=36, anchor="la", bold=True, stroke=2, line_gap=1.28):
-    for line in textwrap.wrap(str(text), width):
-        d.text((x, y), line, font=font(size, bold=bold), fill=fill, anchor=anchor, stroke_width=stroke, stroke_fill="black")
-        y += int(size * line_gap)
-    return y
+def download_file(url, dest, timeout=60):
+    try:
+        with requests.get(url, headers=UA, stream=True, timeout=timeout) as r:
+            if not r.ok:
+                return False
+            with open(dest, "wb") as f:
+                for chunk in r.iter_content(chunk_size=65536):
+                    if chunk:
+                        f.write(chunk)
+        return os.path.exists(dest) and os.path.getsize(dest) > 10_000
+    except Exception:
+        return False
 
 
-def draw_fallback_visual(img, scene, t, dur):
-    """Minimalist 2D flat-vector dark-cinematic fallback when Gemini SVG is missing/invalid."""
-    d = ImageDraw.Draw(img, "RGBA")
-    accent = PALETTE["accent"]
-    warm = PALETTE["accent_warm"]
-    a = ease(t / 0.9)
-
-    # Flat geometric layered horizon / ocean waves / depth bands
-    wave_shift = math.sin(t * 0.7) * 18
-    d.polygon([(0, 445 + wave_shift), (320, 415), (680, 455), (990, 418), (W, 442), (W, H), (0, H)], fill=(12, 34, 56, 210))
-    d.polygon([(0, 495 - wave_shift * 0.6), (410, 468), (850, 505), (W, 476), (W, H), (0, H)], fill=(8, 22, 38, 230))
-
-    # Central minimalist geometric focus ring + card
-    cx, cy = W // 2, 315
-    for k in range(3):
-        rr = int(95 + k * 55 + ((t * 18) % 55))
-        al = max(14, 95 - k * 25)
-        d.ellipse((cx - rr, cy - rr, cx + rr, cy + rr), outline=accent + (al,), width=2)
-
-    card = (170, 200, W - 170, 425)
-    d.rounded_rectangle(card, radius=18, fill=(8, 22, 38, 205), outline=accent + (int(130 * a),), width=2)
-    text = (scene.get("on_screen_text") or scene.get("visual_description") or "").strip()
-    if text:
-        end_y = draw_wrapped(d, text, cx, 265, 34, fill=PALETTE["text"], width=30, anchor="ma", bold=True, stroke=2)
-        d.rectangle((cx - 80, min(392, end_y + 18), cx + 80, min(397, end_y + 23)), fill=warm)
+def pick_pexels_video_file(video_files):
+    landscape = [
+        vf for vf in video_files
+        if vf.get("file_type") == "video/mp4"
+        and vf.get("width", 0) >= vf.get("height", 0)
+        and vf.get("width", 0) >= 960
+    ]
+    if not landscape:
+        landscape = [vf for vf in video_files if vf.get("file_type") == "video/mp4" and vf.get("width", 0) >= 640]
+    if not landscape:
+        return None
+    # Prefer crisp 1280px–1920px HD without grabbing huge 4K files.
+    landscape.sort(key=lambda vf: (0 if 1200 <= vf.get("width", 0) <= 1920 else 1, abs(vf.get("width", 0) - 1280)))
+    return landscape[0].get("link")
 
 
-def apply_camera_move(svg_img, move, progress):
-    p = ease_in_out(progress)
-    if move == "zoom_out":
-        z = 1.07 - 0.07 * p
-        fx, fy = 0.5, 0.5
-    elif move == "pan_left":
-        z = 1.08
-        fx, fy = 0.85 - 0.7 * p, 0.5
-    elif move == "pan_right":
-        z = 1.08
-        fx, fy = 0.15 + 0.7 * p, 0.5
-    elif move == "drift_up":
-        z = 1.08
-        fx, fy = 0.5, 0.85 - 0.7 * p
-    else:  # zoom_in
-        z = 1.0 + 0.065 * p
-        fx, fy = 0.5, 0.5
-    nw, nh = int(W * z), int(H * z)
-    scaled = svg_img.resize((nw, nh), Image.BILINEAR)
-    ox = int((nw - W) * fx)
-    oy = int((nh - H) * fy)
-    return scaled.crop((ox, oy, ox + W, oy + H))
+def fetch_pexels_media(queries, seen_ids, out_prefix, max_items=2):
+    """Fetch up to max_items real HD video clips (falling back to HD photos) from Pexels."""
+    if not PEXELS_API_KEY:
+        return [], []
+    headers = {"Authorization": PEXELS_API_KEY}
+    media, credits = [], []
+    used_here = set()
 
-
-def draw_scene(scene, backdrop, svg_img, particles, t, dur, caps):
-    frame = backdrop.copy()
-    accent = PALETTE["accent"]
-    warm = PALETTE["accent_warm"]
-    kind = (scene.get("particles") or "dust").lower()
-
-    if svg_img is not None:
-        cam = apply_camera_move(svg_img, scene.get("camera_move", "zoom_in"), t / max(0.1, dur))
-        frame = Image.alpha_composite(frame.convert("RGBA"), cam).convert("RGB")
-    else:
-        draw_fallback_visual(frame, scene, t, dur)
-
-    draw_particles(frame, kind, particles, t)
-    d = ImageDraw.Draw(frame, "RGBA")
-
-    # Top-left scene pill & on-screen label (y < 105 safe zone)
-    a = ease(t / 0.65)
-    slide = int((1 - a) * 26)
-    snum = int(scene.get("scene_number") or 1)
-    ts = str(scene.get("timestamp") or "").strip()
-    badge = f"SCENE {snum:02d}" + (f"  •  {ts}" if ts else "")
-    bw = max(165, len(badge) * 11 + 42)
-    d.rounded_rectangle((54 - slide, 26, 54 - slide + bw, 58), radius=15, fill=(4, 14, 26, 215), outline=accent + (165,), width=2)
-    d.ellipse((68 - slide, 36, 80 - slide, 48), fill=warm)
-    d.text((89 - slide, 42), badge, font=font(16), fill=accent, anchor="lm")
-
-    on_screen = str(scene.get("on_screen_text") or "").strip()
-    if on_screen and svg_img is not None:
-        d.text((56 - slide, 68), on_screen[:52], font=font(28), fill=PALETTE["text"], stroke_width=2, stroke_fill="black")
-        d.line((56, 106, 56 + int(220 * a), 106), fill=warm + (210,), width=3)
-
-    # Bottom subtitle pill
-    active_cap = ""
-    for s, e, txt in caps:
-        if s <= t <= e + 0.3:
-            active_cap = txt
+    # Pass 1: real HD landscape video clips
+    for q in queries:
+        if len(media) >= max_items:
             break
-    if active_cap:
-        lines = textwrap.wrap(active_cap, 46)[:2]
-        box_h = 34 + len(lines) * 38
-        box_y = H - 28 - box_h
-        d.rounded_rectangle((110, box_y, W - 110, box_y + box_h), radius=12, fill=(3, 10, 18, 215), outline=accent + (85,), width=1)
-        yy = box_y + 15
-        for line in lines:
-            d.text((W // 2, yy), line, font=font(27), fill="white", anchor="ma", stroke_width=2, stroke_fill="black")
-            yy += 38
+        try:
+            r = requests.get(
+                "https://api.pexels.com/videos/search",
+                headers=headers,
+                timeout=25,
+                params={"query": q, "orientation": "landscape", "size": "medium", "per_page": 15},
+            )
+            videos = r.json().get("videos", []) if r.ok else []
+        except Exception:
+            videos = []
+        rng.shuffle(videos)
+        for v in videos:
+            vid = f"pv:{v.get('id')}"
+            if vid in seen_ids or vid in used_here or v.get("duration", 0) < 4:
+                continue
+            link = pick_pexels_video_file(v.get("video_files") or [])
+            if not link:
+                continue
+            dest = f"{out_prefix}_{len(media)}.mp4"
+            if download_file(link, dest, timeout=90):
+                used_here.add(vid)
+                seen_ids.add(vid)
+                author = (v.get("user") or {}).get("name", "Pexels creator")
+                media.append(("video", dest))
+                credits.append(f"Pexels Video: {author} ({v.get('url', '')})")
+                if len(media) >= max_items:
+                    break
 
-    # Progress bar + soft fade transition
-    pw = int(W * min(1.0, t / max(0.1, dur)))
-    d.rectangle((0, H - 5, W, H), fill=(10, 24, 38, 220))
-    d.rectangle((0, H - 5, pw, H), fill=accent)
+    # Pass 2: fill remaining slots with HD landscape Pexels photos
+    for q in queries:
+        if len(media) >= max_items:
+            break
+        try:
+            r = requests.get(
+                "https://api.pexels.com/v1/search",
+                headers=headers,
+                timeout=25,
+                params={"query": q, "orientation": "landscape", "size": "large", "per_page": 15},
+            )
+            photos = r.json().get("photos", []) if r.ok else []
+        except Exception:
+            photos = []
+        rng.shuffle(photos)
+        for ph in photos:
+            pid = f"pp:{ph.get('id')}"
+            if pid in seen_ids or pid in used_here or ph.get("width", 0) < 900:
+                continue
+            src = ph.get("src") or {}
+            link = src.get("large2x") or src.get("landscape") or src.get("large")
+            if not link:
+                continue
+            dest = f"{out_prefix}_{len(media)}.jpg"
+            if download_file(link, dest, timeout=60):
+                used_here.add(pid)
+                seen_ids.add(pid)
+                media.append(("photo", dest))
+                credits.append(f"Pexels Photo: {ph.get('photographer', 'Pexels creator')} ({ph.get('url', '')})")
+                if len(media) >= max_items:
+                    break
 
-    fade = min(1.0, t / 0.4, (dur - t) / 0.4)
-    if fade < 1.0:
-        frame = Image.blend(Image.new("RGB", (W, H), "black"), frame, max(0.0, fade))
-    return frame
+    return media, credits
 
 
-def render_thumbnail(scene, backdrop, svg_img):
-    frame = backdrop.copy()
-    if svg_img is not None:
-        frame = Image.alpha_composite(frame.convert("RGBA"), svg_img).convert("RGB")
+def fetch_wikimedia_fallback(queries, seen_ids, out_prefix, max_items=2):
+    """Fallback real photography from Wikimedia Commons when Pexels key is unset or finds nothing."""
+    media, credits = [], []
+    for q in queries:
+        if len(media) >= max_items:
+            break
+        try:
+            r = requests.get(
+                "https://commons.wikimedia.org/w/api.php",
+                headers=UA,
+                timeout=25,
+                params={
+                    "action": "query", "format": "json", "generator": "search", "gsrnamespace": 6,
+                    "gsrsearch": f"{q} filetype:bitmap", "gsrlimit": 15, "prop": "imageinfo",
+                    "iiprop": "url|extmetadata|size", "iiurlwidth": 1600,
+                },
+            )
+            pages = list(r.json().get("query", {}).get("pages", {}).values())
+        except Exception:
+            pages = []
+        rng.shuffle(pages)
+        for p in pages:
+            title = p.get("title", "")
+            wid = f"wm:{title}"
+            if wid in seen_ids:
+                continue
+            info = (p.get("imageinfo") or [{}])[0]
+            meta = info.get("extmetadata") or {}
+            lic = meta.get("LicenseShortName", {}).get("value", "")
+            if info.get("width", 0) < 900:
+                continue
+            if not re.match(r"(CC0|CC BY|Public domain)", lic, re.I) or re.search(r"\bN[CD]\b", lic):
+                continue
+            url = info.get("thumburl") or info.get("url")
+            if not url:
+                continue
+            dest = f"{out_prefix}_wm_{len(media)}.jpg"
+            try:
+                raw = requests.get(url, headers=UA, timeout=45).content
+                img = Image.open(io.BytesIO(raw)).convert("RGB")
+                img.save(dest, quality=92)
+            except Exception:
+                continue
+            seen_ids.add(wid)
+            artist = re.sub("<[^>]+>", "", meta.get("Artist", {}).get("value", "unknown")).strip()
+            media.append(("photo", dest))
+            credits.append(f"Wikimedia: {title[5:]} by {artist} ({lic}) {info.get('descriptionurl', '')}")
+            if len(media) >= max_items:
+                break
+    return media, credits
+
+
+def make_fake_media(out_prefix, idx):
+    """Synthesize dark atmospheric ocean-like clips for offline testing."""
+    colors = [("0x041424", "0x0a3048"), ("0x07121e", "0x132a3e")]
+    c1, c2 = colors[idx % len(colors)]
+    dest = f"{out_prefix}_fake.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "lavfi", "-i", f"color=c={c1}:s={W}x{H}:r={FPS}:d=7",
+            "-f", "lavfi", "-i", f"color=c={c2}:s={W}x{H}:r={FPS}:d=7",
+            "-filter_complex",
+            "[0:v][1:v]blend=all_expr='A*(0.4+0.35*sin(Y/120+T*0.8))+B*(0.6-0.35*sin(Y/120+T*0.8))',noise=alls=8:allf=t[v]",
+            "-map", "[v]", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", dest,
+        ],
+        check=True,
+    )
+    return [("video", dest)], ["Offline synthetic clip"]
+
+
+def build_scene_hud_png(scene, start_clock, out_png):
+    """Transparent RGBA HUD overlay (sleek top-left badge + optional subtle sonar arcs or depth scale + marine snow)."""
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img, "RGBA")
+    style = (scene.get("overlay_style") or "none").lower()
+    grade = (scene.get("grade") or "abyss").lower()
+    accent = (230, 57, 70) if grade == "crimson_alert" else (180, 224, 240)
+
+    # Subtle static marine snow dust specks (blended softly over footage)
+    r = random.Random(int(scene.get("scene_number") or 1) * 131 + 7)
+    for _ in range(38):
+        x, y = r.uniform(0, W), r.uniform(0, H)
+        rad = r.uniform(1.0, 2.6)
+        al = r.randint(25, 78)
+        d.ellipse((x - rad, y - rad, x + rad, y + rad), fill=(235, 245, 255, al))
+
+    # Minimalist sonar arcs (right-center/subtle)
+    if style == "sonar":
+        cx, cy = int(W * 0.22), int(H * 0.56)
+        for rad, al in ((90, 62), (160, 48), (235, 36), (315, 24)):
+            d.arc((cx - rad, cy - rad, cx + rad, cy + rad), start=300, end=60, fill=(220, 238, 248, al), width=2)
+
+    # Minimalist depth/metric vertical ruler on right side
+    elif style == "depth_scale":
+        rx = W - 64
+        d.line((rx, 150, rx, 510), fill=(220, 236, 246, 85), width=2)
+        for yy in range(150, 511, 45):
+            tl = 16 if (yy - 150) % 90 == 0 else 8
+            d.line((rx - tl, yy, rx, yy), fill=(220, 236, 246, 105), width=2)
+        dl = str(scene.get("depth_label") or "").strip()
+        if dl:
+            d.rounded_rectangle((rx - 140, 314, rx - 22, 348), radius=6, fill=(4, 10, 18, 175), outline=accent + (170,), width=1)
+            d.text((rx - 81, 331), dl[:12], font=font(17), fill=(245, 248, 252, 235), anchor="mm")
+
+    # Top-left minimal chapter badge
+    mm = int(start_clock // 60)
+    ss = int(start_clock % 60)
+    ch = (scene.get("chapter_label") or f"SCENE {scene.get('scene_number', 1)}").upper()[:24]
+    badge = f"{mm}:{ss:02d}  •  {ch}"
+    bw = max(165, len(badge) * 10 + 36)
+    d.rounded_rectangle((46, 32, 46 + bw, 62), radius=15, fill=(6, 10, 16, 185), outline=(225, 235, 245, 85), width=1)
+    d.ellipse((59, 43, 67, 51), fill=accent + (235,))
+    d.text((76, 47), badge, font=font(14), fill=(238, 244, 248, 235), anchor="lm")
+
+    img.save(out_png)
+    return out_png
+
+
+def ass_time(sec):
+    sec = max(0.0, sec)
+    h = int(sec // 3600)
+    m = int((sec % 3600) // 60)
+    s = sec % 60
+    return f"{h}:{m:02d}:{s:05.2f}"
+
+
+def ass_escape(text):
+    return str(text).replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", "\\N")
+
+
+def write_scene_ass(scene, caps, dur, out_ass):
+    """Crisp cinema-grade ASS captions + subtle kinetic top-left on-screen text."""
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {W}",
+        f"PlayResY: {H}",
+        "WrapStyle: 0",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+        "Style: Sub,DejaVu Sans,31,&H00FFFFFF,&H00FFFFFF,&H00000000,&H64000000,1,0,0,0,100,100,0.4,0,1,2.8,1.2,2,90,90,42,1",
+        "Style: Title,DejaVu Sans,34,&H00F8FAFC,&H00FFFFFF,&H00000000,&H80000000,1,0,0,0,100,100,0.8,0,1,2.4,1.6,7,48,48,74,1",
+        "",
+        "[Events]",
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+    ]
+    on_text = str(scene.get("on_screen_text") or "").strip()
+    if on_text:
+        end_t = min(dur - 0.3, max(3.6, dur * 0.65))
+        lines.append(f"Dialogue: 1,{ass_time(0.25)},{ass_time(end_t)},Title,,0,0,0,,{{\\fad(450,550)}}{ass_escape(on_text)}")
+    for s, e, txt in caps:
+        lines.append(f"Dialogue: 0,{ass_time(s)},{ass_time(e + 0.25)},Sub,,0,0,0,,{{\\fad(80,100)}}{ass_escape(txt)}")
+    with open(out_ass, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return out_ass
+
+
+def render_subshot(item_type, path, shot_dur, grade_filter, zoom_in, out_mp4):
+    """Normalize a single Pexels video clip or photo into 1280x720@24fps with Depth-Theory grading."""
+    frames = max(int(round(shot_dur * FPS)), FPS)
+    if item_type == "video":
+        vf = (
+            f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},"
+            f"setsar=1,{grade_filter},format=yuv420p"
+        )
+        cmd = [
+            "ffmpeg", "-v", "error", "-y", "-stream_loop", "-1", "-i", path,
+            "-t", f"{shot_dur:.3f}", "-vf", vf, "-an",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", out_mp4,
+        ]
     else:
-        draw_fallback_visual(frame, scene, 1.5, 4.0)
-    overlay = Image.new("RGBA", (W, H), (3, 10, 18, 128))
-    frame = Image.alpha_composite(frame.convert("RGBA"), overlay).convert("RGB")
-    d = ImageDraw.Draw(frame, "RGBA")
-    d.rounded_rectangle((56, 44, 290, 82), radius=18, fill=PALETTE["accent_warm"] + (235,))
-    d.text((173, 63), "2D DOCUMENTARY", font=font(19), fill="#08121a", anchor="mm")
-    end_y = draw_wrapped(d, TITLE, W // 2, 235, 58, fill="#ffffff", width=22, anchor="ma", bold=True, stroke=5, line_gap=1.24)
-    bar_y = min(615, max(440, end_y + 24))
-    d.rectangle((W // 2 - 140, bar_y, W // 2 + 140, bar_y + 7), fill=PALETTE["accent"])
-    frame.save("output/thumbnail.jpg", quality=92)
+        zexpr = (
+            f"min(1.0+0.0009*on\\,1.14)"
+            if zoom_in
+            else f"max(1.14-0.0009*on\\,1.0)"
+        )
+        vf = (
+            f"scale=1600:-1,zoompan=z='{zexpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+            f"d={frames}:s={W}x{H}:fps={FPS},setsar=1,{grade_filter},format=yuv420p"
+        )
+        cmd = [
+            "ffmpeg", "-v", "error", "-y", "-i", path,
+            "-t", f"{shot_dur:.3f}", "-vf", vf, "-an",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", out_mp4,
+        ]
+    subprocess.run(cmd, check=True)
+    return out_mp4
 
 
-def render_scene(i, scene, backdrop, voice, rate, pitch):
-    svg_img = rasterize_svg(scene.get("svg", ""), f"work/{i}_art")
-    particles = make_particles((scene.get("particles") or "dust").lower(), i + 1)
+def render_scene_visuals(i, scene, media, exact_dur, grade_key):
+    """Build scene base video from 1 or 2 real HD shots with smooth crossfade."""
+    grade_filter = GRADES.get(grade_key, GRADES["abyss"])
+    if not media:
+        # Solid deep abyss fallback if all APIs are unreachable.
+        out = f"work/{i}_base.mp4"
+        subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+                "-i", f"color=c=0x050e18:s={W}x{H}:r={FPS}:d={exact_dur:.3f}",
+                "-vf", f"noise=alls=6:allf=t,{grade_filter},format=yuv420p",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", out,
+            ],
+            check=True,
+        )
+        return out
+
+    if len(media) >= 2 and exact_dur >= 6.0:
+        fade = 0.45
+        d1 = exact_dur * 0.5 + fade * 0.5
+        d2 = exact_dur * 0.5 + fade * 0.5
+        s1 = render_subshot(media[0][0], media[0][1], d1, grade_filter, True, f"work/{i}_s1.mp4")
+        s2 = render_subshot(media[1][0], media[1][1], d2, grade_filter, False, f"work/{i}_s2.mp4")
+        out = f"work/{i}_base.mp4"
+        offset = max(0.2, d1 - fade)
+        subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-y", "-i", s1, "-i", s2,
+                "-filter_complex", f"[0:v][1:v]xfade=transition=fade:duration={fade:.2f}:offset={offset:.3f},format=yuv420p[v]",
+                "-map", "[v]", "-t", f"{exact_dur:.3f}",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", out,
+            ],
+            check=True,
+        )
+        return out
+
+    return render_subshot(media[0][0], media[0][1], exact_dur, grade_filter, i % 2 == 0, f"work/{i}_base.mp4")
+
+
+def render_thumbnail(script, base_mp4):
+    """Depth-Theory signature thumbnail: stark monochrome contrast + marine snow + bold white & crimson hook + curved red arrow."""
+    raw_jpg = "work/thumb_raw.jpg"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-y", "-ss", "1.5", "-i", base_mp4, "-frames:v", "1", raw_jpg],
+        check=True,
+    )
+    img = ImageOps.fit(Image.open(raw_jpg).convert("RGB"), (W, H))
+    gray = ImageOps.grayscale(img)
+    gray = ImageOps.autocontrast(gray, cutoff=1)
+    gray = ImageEnhance.Contrast(gray).enhance(1.32)
+    gray = ImageEnhance.Brightness(gray).enhance(0.92)
+    gray = gray.filter(ImageFilter.UnsharpMask(radius=1.8, percent=110, threshold=4))
+    frame = gray.convert("RGBA")
+
+    # Dark dramatic vignette + subtle marine snow + sonar arc
+    ov = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov, "RGBA")
+    for yy in range(210):
+        al = int(205 * (1 - yy / 210))
+        d.line((0, yy, W, yy), fill=(0, 0, 0, al))
+    r = random.Random(42)
+    for _ in range(95):
+        x, y = r.uniform(0, W), r.uniform(0, H)
+        rad = r.uniform(1.0, 2.8)
+        d.ellipse((x - rad, y - rad, x + rad, y + rad), fill=(255, 255, 255, r.randint(30, 115)))
+    for rad, al in ((130, 75), (210, 58), (290, 42)):
+        d.arc((220 - rad, 520 - rad, 220 + rad, 520 + rad), start=300, end=50, fill=(235, 240, 245, al), width=3)
+
+    # Bold curved crimson arrow pointing toward lower-left diver/subject focal zone
+    pts = []
+    for k in range(30):
+        u = k / 29.0
+        # Quadratic bezier from (430, 175) -> ctrl (235, 245) -> (185, 455)
+        bx = (1 - u) ** 2 * 430 + 2 * (1 - u) * u * 235 + u ** 2 * 185
+        by = (1 - u) ** 2 * 175 + 2 * (1 - u) * u * 245 + u ** 2 * 455
+        pts.append((bx, by))
+    d.line(pts, fill=(230, 45, 58, 250), width=11, joint="curve")
+    ex, ey = pts[-1]
+    d.polygon([(ex, ey + 14), (ex - 22, ey - 22), (ex + 22, ey - 16)], fill=(230, 45, 58, 255))
+
+    # Bold ALL-CAPS top hook with crimson red highlight word(s)
+    hook = (script.get("thumbnail_hook") or "DON'T DIVE DEEPER..").upper().strip()
+    red_part = (script.get("thumbnail_red_word") or "").upper().strip()
+    f_hook = font(84)
+    total_w = d.textlength(hook, font=f_hook)
+    if total_w > W - 96:
+        f_hook = font(66)
+        total_w = d.textlength(hook, font=f_hook)
+    x_cur = (W - total_w) / 2
+    y_pos = 34
+    if red_part and red_part in hook:
+        before, _, after = hook.partition(red_part)
+        for seg, col in ((before, (255, 255, 255, 255)), (red_part, (238, 46, 62, 255)), (after, (255, 255, 255, 255))):
+            if seg:
+                d.text((x_cur, y_pos), seg, font=f_hook, fill=col, stroke_width=6, stroke_fill=(0, 0, 0, 255))
+                x_cur += d.textlength(seg, font=f_hook)
+    else:
+        d.text((W // 2, y_pos), hook, font=f_hook, fill=(255, 255, 255, 255), anchor="ma", stroke_width=6, stroke_fill=(0, 0, 0, 255))
+
+    final = Image.alpha_composite(frame, ov).convert("RGB")
+    final.save("output/thumbnail.jpg", quality=93)
+
+
+def render_scene(i, scene, start_clock, seen_ids, voice, rate, pitch):
+    queries = scene.get("pexels_queries") or [TITLE]
+    if isinstance(queries, str):
+        queries = [queries]
+    queries = [str(q).strip() for q in queries if str(q).strip()] or [TITLE]
+
+    if FAKE:
+        media, credits = make_fake_media(f"work/{i}", i)
+    else:
+        media, credits = fetch_pexels_media(queries, seen_ids, f"work/{i}_m", max_items=2)
+        if len(media) < 1:
+            wm_media, wm_credits = fetch_wikimedia_fallback(queries, seen_ids, f"work/{i}_wm", max_items=2)
+            media += wm_media
+            credits += wm_credits
+
     voiceover_text = scene.get("voiceover") or scene.get("narration") or ""
     voice_mp3 = f"work/{i}_vo.mp3"
     caps = speak(voiceover_text, voice, rate, pitch, voice_mp3, f"work/{i}")
-    dur = duration(voice_mp3) + 0.85
-    frames = max(int(dur * FPS), FPS)
+    dur = probe_duration(voice_mp3) + 0.85
+    frames = max(int(round(dur * FPS)), FPS)
     exact_dur = frames / FPS
 
-    # Optional subtle environmental SFX mixed under narration (no background music).
+    grade_key = (scene.get("grade") or "abyss").lower()
+    base_mp4 = render_scene_visuals(i, scene, media, exact_dur, grade_key)
+    hud_png = build_scene_hud_png(scene, start_clock, f"work/{i}_hud.png")
+    ass_path = write_scene_ass(scene, caps, exact_dur, f"work/{i}.ass")
     sfx_wav = generate_sfx_wav(scene.get("sfx_type", "none"), exact_dur, f"work/{i}_sfx.wav")
+
+    fade_out_st = max(0.2, exact_dur - 0.35)
+    bar_col = "0xe63946" if grade_key == "crimson_alert" else "0x5ec6e0"
+    esc_ass = ass_path.replace("\\", "/").replace(":", "\\:")
+    vchain = (
+        f"[0:v][1:v]overlay=0:0,"
+        f"drawbox=x=0:y={H - 4}:w='iw*min(1,t/{exact_dur:.3f})':h=4:color={bar_col}@0.95:t=fill,"
+        f"ass='{esc_ass}',"
+        f"fade=t=in:st=0:d=0.35,fade=t=out:st={fade_out_st:.3f}:d=0.35,format=yuv420p[vout]"
+    )
+
     out_mp4 = f"work/{i}.mp4"
-    cmd = ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-", "-i", voice_mp3]
+    cmd = ["ffmpeg", "-v", "error", "-y", "-i", base_mp4, "-i", hud_png, "-i", voice_mp3]
     if sfx_wav:
         cmd += [
             "-i", sfx_wav,
-            "-filter_complex", "[1:a]apad[vo];[2:a]volume=0.14[fx];[vo][fx]amix=inputs=2:duration=first:dropout_transition=0[aout]",
-            "-map", "0:v", "-map", "[aout]",
+            "-filter_complex",
+            f"{vchain};[2:a]apad[vo];[3:a]volume=0.14[fx];[vo][fx]amix=inputs=2:duration=first:dropout_transition=0[aout]",
+            "-map", "[vout]", "-map", "[aout]",
         ]
     else:
-        cmd += ["-af", "apad"]
+        cmd += ["-filter_complex", f"{vchain};[2:a]apad[aout]", "-map", "[vout]", "-map", "[aout]"]
     cmd += [
         "-t", f"{exact_dur:.3f}",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-ar", "44100", "-ac", "2",
         out_mp4,
     ]
-    ff = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    for n in range(frames):
-        ff.stdin.write(draw_scene(scene, backdrop, svg_img, particles, n / FPS, exact_dur, caps).tobytes())
-    ff.stdin.close()
-    if ff.wait():
-        raise SystemExit(f"ffmpeg failed on scene {i}")
-    if i == 0:
-        render_thumbnail(scene, backdrop, svg_img)
-    mode = "SVG" if svg_img is not None else "vector-fallback"
-    sfx_lbl = scene.get("sfx_type") or "none"
-    print(f"scene {i + 1} [{mode} | cam={scene.get('camera_move', 'zoom_in')} | sfx={sfx_lbl}] done ({exact_dur:.1f}s)", flush=True)
-    return exact_dur, mode
+    subprocess.run(cmd, check=True)
+    src_summary = "+".join(m[0] for m in media) if media else "abyss-fallback"
+    print(f"scene {i + 1} [{src_summary} | grade={grade_key} | sfx={scene.get('sfx_type', 'none')}] done ({exact_dur:.1f}s)", flush=True)
+    return exact_dur, credits, base_mp4
 
 
-def format_youtube_txt(script, chapters, clock):
+def format_youtube_txt(script, chapters, credits, clock):
     scene_blocks = []
     for s in script.get("scenes", []):
         num = s.get("scene_number", "?")
@@ -943,10 +909,11 @@ def format_youtube_txt(script, chapters, clock):
         scene_blocks.append(
             "\n".join(
                 [
-                    f"### SCENE {num} ({ts})",
+                    f"### SCENE {num} ({ts}) — {s.get('chapter_label', '')}",
                     f"VOICEOVER:\n{s.get('voiceover') or s.get('narration') or ''}",
                     f"VISUAL DESCRIPTION:\n{s.get('visual_description', '')}",
-                    f"ANIMATION:\n{s.get('animation', '')} [camera: {s.get('camera_move', 'zoom_in')}, particles: {s.get('particles', 'dust')}]",
+                    f"PEXELS QUERIES: {', '.join(s.get('pexels_queries') or [])}",
+                    f"GRADE / OVERLAY: {s.get('grade', 'abyss')} / {s.get('overlay_style', 'none')}",
                     f"ON-SCREEN TEXT:\n{s.get('on_screen_text', '')}",
                     f"SOUND DESIGN:\n{s.get('sound_design', '')} [sfx: {s.get('sfx_type', 'none')}]",
                 ]
@@ -954,12 +921,14 @@ def format_youtube_txt(script, chapters, clock):
         )
     return (
         f"1. DOCUMENTARY TITLE\n{script.get('youtube_title', TITLE)}\n\n"
+        f"THUMBNAIL HOOK\n{script.get('thumbnail_hook', '')} (red: {script.get('thumbnail_red_word', '')})\n\n"
         f"2. MAIN CONCEPT\n{script.get('main_concept', '')}\n\n"
         f"3. OPENING HOOK\n{script.get('opening_hook', '')}\n\n"
         f"YOUTUBE DESCRIPTION\n{script.get('description', '')}\n\n"
         f"CHAPTERS (Total: {int(clock // 60)}:{int(clock % 60):02d})\n" + "\n".join(chapters) + "\n\n"
-        f"4-9. SCENE-BY-SCENE SCRIPT\n\n" + "\n\n".join(scene_blocks) + "\n\n"
-        f"10. FINAL CONCLUSION\n{script.get('conclusion', '')}\n\n"
+        f"FOOTAGE CREDITS\n" + ("\n".join(credits) or "none") + "\n\n"
+        f"SCENE-BY-SCENE SCRIPT\n\n" + "\n\n".join(scene_blocks) + "\n\n"
+        f"FINAL CONCLUSION\n{script.get('conclusion', '')}\n\n"
         f"TAGS\n" + ", ".join(script.get("tags", [])) + "\n"
     )
 
@@ -969,10 +938,13 @@ def main():
         raise SystemExit("TITLE is empty")
     os.makedirs("work", exist_ok=True)
     os.makedirs("output", exist_ok=True)
+    if not FAKE and not PEXELS_API_KEY:
+        print("WARNING: PEXELS_API_KEY is not set — falling back to Wikimedia Commons photos. Add PEXELS_API_KEY secret for real HD B-roll video!", flush=True)
 
     history = load_history()
     key = hashlib.sha1(" ".join(TITLE.lower().split()).encode()).hexdigest()[:12]
     old = history.get(key, [])
+    seen_ids = {m for o in old for m in o.get("media", [])}
 
     script = write_script(old)
     with open("output/script.json", "w", encoding="utf-8") as f:
@@ -981,19 +953,23 @@ def main():
     voice = pick_voice(old)
     rate = f"{rng.randrange(-8, -3):+d}%"
     pitch = "-2Hz"
-    print(f"Language: {LANGUAGE} | Voice: {voice} (rate={rate}, pitch={pitch}) | Target: {MINUTES}m", flush=True)
+    print(f"Voice: {voice} (rate={rate}, pitch={pitch}) | Target: {MINUTES}m", flush=True)
 
-    backdrop = make_backdrop()
-    chapters, clock, svg_ok = [], 0.0, 0
+    chapters, credits, clock = [], [], 0.0
     scenes = script["scenes"]
+    thumb_base = None
     for i, scene in enumerate(scenes):
         ts = f"{int(clock // 60)}:{int(clock % 60):02d}"
-        on_txt = (scene.get("on_screen_text") or "").strip()
-        chapters.append(f"{ts} Scene {scene.get('scene_number', i + 1)}" + (f" — {on_txt}" if on_txt else ""))
-        elapsed, mode = render_scene(i, scene, backdrop, voice, rate, pitch)
-        if mode == "SVG":
-            svg_ok += 1
+        lbl = (scene.get("chapter_label") or f"Scene {i + 1}").strip()
+        chapters.append(f"{ts} {lbl}")
+        elapsed, scene_credits, base_mp4 = render_scene(i, scene, clock, seen_ids, voice, rate, pitch)
+        if i == 0:
+            thumb_base = base_mp4
+        credits += scene_credits
         clock += elapsed
+
+    if thumb_base:
+        render_thumbnail(script, thumb_base)
 
     with open("work/list.txt", "w", encoding="utf-8") as f:
         f.writelines(f"file '{i}.mp4'\n" for i in range(len(scenes)))
@@ -1003,14 +979,13 @@ def main():
     )
 
     with open("output/youtube.txt", "w", encoding="utf-8") as f:
-        f.write(format_youtube_txt(script, chapters, clock))
+        f.write(format_youtube_txt(script, chapters, credits, clock))
 
     history[key] = old + [
         {
-            "language": LANGUAGE,
             "voice": voice,
             "minutes": MINUTES,
-            "svg_scenes": svg_ok,
+            "media": sorted(seen_ids)[-200:],
             "opening": clean_narration_for_display(scenes[0].get("voiceover") or scenes[0].get("narration") or "")[:160],
             "headings": " | ".join(str(s.get("on_screen_text", "")) for s in scenes),
         }
@@ -1018,7 +993,7 @@ def main():
     with open("history.json", "w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=1)
 
-    print(f"Done! Duration: {clock:.1f}s, Custom SVG scenes: {svg_ok}/{len(scenes)}", flush=True)
+    print(f"Done! Duration: {clock:.1f}s, Footage credits: {len(credits)}", flush=True)
 
 
 if __name__ == "__main__":

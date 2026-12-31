@@ -20,13 +20,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-freefont-ttf librsvg2-bin
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-freefont-ttf fonts-dejavu-core
       - run: pip install -r requirements.txt
       - run: python generate.py
         env:
           TITLE: ${{ inputs.title }}
           MINUTES: ${{ inputs.minutes }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
       - uses: actions/upload-artifact@v4
         with:
           name: video
