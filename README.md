@@ -4,9 +4,10 @@ Enter a **topic/title** and **duration** in GitHub Actions to generate a dark ci
 
 ## Setup (once)
 1. **Gemini API Key (free):** Get from [Google AI Studio](https://aistudio.google.com) → add GitHub secret `GEMINI_API_KEY`.
-2. **Pexels API Key (free, no card):** Get from [pexels.com/api](https://www.pexels.com/api/) → add GitHub secret `PEXELS_API_KEY`.
+2. **Pixabay API Key (free, instant — no card):** Sign up / log in at [pixabay.com/api/docs](https://pixabay.com/api/docs/) → copy your API key shown on that page → add GitHub secret `PIXABAY_API_KEY`.
+   - *(Optional: `PEXELS_API_KEY` is also supported if you already have one; Pexels currently paused new key signups.)*
    - Repo **Settings → Secrets and variables → Actions → New repository secret**.
-   - *(If `PEXELS_API_KEY` is missing, the script falls back to high-res Wikimedia Commons CC photos.)*
+   - *(If no stock key is set, the script falls back to high-res Wikimedia Commons CC photos.)*
 
 ## Make a video
 **Actions** tab → **Make video** → **Run workflow**:

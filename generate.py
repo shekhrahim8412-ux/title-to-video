@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 W, H, FPS = 1280, 720, 24
 TITLE = os.environ.get("TITLE", "").strip()
 MINUTES = max(1, min(15, int(os.environ.get("MINUTES") or 5)))
+PIXABAY_API_KEY = os.environ.get("PIXABAY_API_KEY", "").strip()
 PEXELS_API_KEY = os.environ.get("PEXELS_API_KEY", "").strip()
 FAKE = os.environ.get("FAKE") == "1"  # offline test: synthetic dark ocean clips, no API, no TTS
 UA = {"User-Agent": "title-to-video/2.0 (GitHub Actions; %s)" % os.environ.get("GITHUB_REPOSITORY", "local")}
@@ -546,6 +547,103 @@ def fetch_pexels_media(queries, seen_ids, out_prefix, max_items=2):
     return media, credits
 
 
+def pick_pixabay_video_url(videos_dict):
+    """Pick best landscape HD MP4 (prefer 1280px–1920px)."""
+    if not isinstance(videos_dict, dict):
+        return None
+    candidates = []
+    for key in ("medium", "large", "small"):
+        info = videos_dict.get(key) or {}
+        url = info.get("url")
+        w, h = info.get("width", 0), info.get("height", 0)
+        if url and w >= h and w >= 640:
+            candidates.append((0 if 1200 <= w <= 1920 else 1, abs(w - 1280), url))
+    if not candidates:
+        return None
+    candidates.sort()
+    return candidates[0][2]
+
+
+def fetch_pixabay_media(queries, seen_ids, out_prefix, max_items=2):
+    """Fetch up to max_items real HD landscape videos (falling back to HD photos) from Pixabay."""
+    if not PIXABAY_API_KEY:
+        return [], []
+    media, credits = [], []
+    used_here = set()
+
+    # Pass 1: real HD landscape video clips
+    for q in queries:
+        if len(media) >= max_items:
+            break
+        try:
+            r = requests.get(
+                "https://pixabay.com/api/videos/",
+                headers=UA,
+                timeout=25,
+                params={"key": PIXABAY_API_KEY, "q": q, "per_page": 15, "safesearch": "true"},
+            )
+            hits = r.json().get("hits", []) if r.ok else []
+        except Exception:
+            hits = []
+        rng.shuffle(hits)
+        for v in hits:
+            vid = f"pbv:{v.get('id')}"
+            if vid in seen_ids or vid in used_here or v.get("duration", 0) < 4:
+                continue
+            link = pick_pixabay_video_url(v.get("videos"))
+            if not link:
+                continue
+            dest = f"{out_prefix}_pb_{len(media)}.mp4"
+            if download_file(link, dest, timeout=90):
+                used_here.add(vid)
+                seen_ids.add(vid)
+                media.append(("video", dest))
+                credits.append(f"Pixabay Video: {v.get('user', 'Pixabay creator')} ({v.get('pageURL', '')})")
+                if len(media) >= max_items:
+                    break
+
+    # Pass 2: fill remaining slots with horizontal HD photos
+    for q in queries:
+        if len(media) >= max_items:
+            break
+        try:
+            r = requests.get(
+                "https://pixabay.com/api/",
+                headers=UA,
+                timeout=25,
+                params={
+                    "key": PIXABAY_API_KEY,
+                    "q": q,
+                    "image_type": "photo",
+                    "orientation": "horizontal",
+                    "min_width": 900,
+                    "per_page": 15,
+                    "safesearch": "true",
+                },
+            )
+            hits = r.json().get("hits", []) if r.ok else []
+        except Exception:
+            hits = []
+        rng.shuffle(hits)
+        for ph in hits:
+            pid = f"pbp:{ph.get('id')}"
+            if pid in seen_ids or pid in used_here:
+                continue
+            link = ph.get("largeImageURL") or ph.get("webformatURL")
+            if not link:
+                continue
+            dest = f"{out_prefix}_pb_{len(media)}.jpg"
+            if download_file(link, dest, timeout=60):
+                used_here.add(pid)
+                seen_ids.add(pid)
+                media.append(("photo", dest))
+                credits.append(f"Pixabay Photo: {ph.get('user', 'Pixabay creator')} ({ph.get('pageURL', '')})")
+                if len(media) >= max_items:
+                    break
+
+    return media, credits
+
+
 def fetch_wikimedia_fallback(queries, seen_ids, out_prefix, max_items=2):
     """Fallback real photography from Wikimedia Commons when Pexels key is unset or finds nothing."""
     media, credits = [], []
@@ -849,7 +947,15 @@ def render_scene(i, scene, start_clock, seen_ids, voice, rate, pitch):
     if FAKE:
         media, credits = make_fake_media(f"work/{i}", i)
     else:
-        media, credits = fetch_pexels_media(queries, seen_ids, f"work/{i}_m", max_items=2)
+        media, credits = [], []
+        if PIXABAY_API_KEY:
+            pb_media, pb_credits = fetch_pixabay_media(queries, seen_ids, f"work/{i}_pb", max_items=2)
+            media += pb_media
+            credits += pb_credits
+        if len(media) < 2 and PEXELS_API_KEY:
+            px_media, px_credits = fetch_pexels_media(queries, seen_ids, f"work/{i}_px", max_items=2 - len(media))
+            media += px_media
+            credits += px_credits
         if len(media) < 1:
             wm_media, wm_credits = fetch_wikimedia_fallback(queries, seen_ids, f"work/{i}_wm", max_items=2)
             media += wm_media
@@ -938,8 +1044,8 @@ def main():
         raise SystemExit("TITLE is empty")
     os.makedirs("work", exist_ok=True)
     os.makedirs("output", exist_ok=True)
-    if not FAKE and not PEXELS_API_KEY:
-        print("WARNING: PEXELS_API_KEY is not set — falling back to Wikimedia Commons photos. Add PEXELS_API_KEY secret for real HD B-roll video!", flush=True)
+    if not FAKE and not PIXABAY_API_KEY and not PEXELS_API_KEY:
+        print("WARNING: Neither PIXABAY_API_KEY nor PEXELS_API_KEY is set — falling back to Wikimedia Commons photos. Add free PIXABAY_API_KEY secret for real HD B-roll video!", flush=True)
 
     history = load_history()
     key = hashlib.sha1(" ".join(TITLE.lower().split()).encode()).hexdigest()[:12]
